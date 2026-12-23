@@ -3,11 +3,16 @@ package main
 import (
 	"net/http"
 	"github.com/goccy/go-yaml"
+	"github.com/coder/websocket"
 	"os"
+	"sync"
 )
 
 type Config struct {
 	Category []Cat
+	Mu sync.RWMutex
+	Name string
+	Clients map[*websocket.Conn]struct{}
 }
 
 type Cat struct {
@@ -21,6 +26,12 @@ type Question struct {
 	Answer string `yaml:"answer"`
 	Image string `yaml:"image"`
 	Answered bool
+}
+
+func newConn() *Config {
+	return &Config{
+		Clients: make(map[*websocket.Conn]struct{}),
+	}
 }
 
 func (c *Config) game(w http.ResponseWriter, r *http.Request) {
@@ -50,9 +61,11 @@ func main() {
 		panic(err)
 	}
 
-	http.HandleFunc("/player", c.player)
-	http.HandleFunc("/", c.game)
-	http.HandleFunc("/admin", c.admin)
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("/player", c.player)
+	mux.HandleFunc("/", c.game)
+	mux.HandleFunc("/admin", c.admin)
 
 	go http.ListenAndServe(":8080", nil)
 
