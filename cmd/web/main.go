@@ -19,8 +19,8 @@ type Action struct {
 type Data struct {
 	Jep    []Cat `yaml:"jeopardy"`
 	mu     sync.RWMutex
-	Client map[string]Client
-	Team   map[string]Team
+	Client map[string]*Client
+	Team   map[string]*Team
 	State int
 }
 
@@ -30,7 +30,7 @@ type Team struct {
 }
 
 type Client struct {
-	Ws      *websocket.Conn
+	Ws      chan string
 	Name    string
 	Team    Team
 	IsAdmin bool
@@ -52,8 +52,8 @@ type Question struct {
 
 func newConf() *Data {
 	return &Data{
-		Client: make(map[string]Client),
-		Team:   make(map[string]Team),
+		Client: make(map[string]*Client),
+		Team:   make(map[string]*Team),
 	}
 }
 
@@ -87,23 +87,32 @@ func (c *Data) wsHandle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ch := make(chan string, 16)
 	_, ok := c.Client[id]
 	c.mu.Lock()
 	switch {
 	case ok:
+		c.Client[id].Ws = ch
 		c.mu.Unlock()
 	case q.Has("admin"):
-		c.Client[id] = Client{Ws: conn, IsAdmin: true}
+		c.Client[id] = &Client{Ws: ch, IsAdmin: true}
 		c.mu.Unlock()
 	case q.Has("game"):
-		c.Client[id] = Client{Ws: conn, IsGame: true}
+		c.Client[id] = &Client{Ws: ch, IsGame: true}
 		c.mu.Unlock()
 	case q.Has("player"):
-		c.Client[id] = Client{Ws: conn}
+		c.Client[id] = &Client{Ws: ch}
 		c.mu.Unlock()
 	default:
 		http.Error(w, "no client role", http.StatusBadRequest)
 		return
+	}
+	
+	select {
+	case <- r.Context().Done():
+		return
+	case m := <- ch:
+		m = "placeholder"
 	}
 }
 
