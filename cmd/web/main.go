@@ -16,7 +16,7 @@ type Action struct {
 	Action string `json:"action"`
 }
 
-type Config struct {
+type Data struct {
 	Jep    []Cat `yaml:"jeopardy"`
 	mu     sync.RWMutex
 	Client map[string]Client
@@ -50,26 +50,26 @@ type Question struct {
 	Answered bool
 }
 
-func newConf() *Config {
-	return &Config{
+func newConf() *Data {
+	return &Data{
 		Client: make(map[string]Client),
 		Team:   make(map[string]Team),
 	}
 }
 
-func (c *Config) game(w http.ResponseWriter, r *http.Request) {
+func (c *Data) game(w http.ResponseWriter, r *http.Request) {
 
 }
 
-func (c *Config) admin(w http.ResponseWriter, r *http.Request) {
+func (c *Data) admin(w http.ResponseWriter, r *http.Request) {
 
 }
 
-func (c *Config) player(w http.ResponseWriter, r *http.Request) {
+func (c *Data) player(w http.ResponseWriter, r *http.Request) {
 
 }
 
-func (c *Config) wsHandle(w http.ResponseWriter, r *http.Request) {
+func (c *Data) wsHandle(w http.ResponseWriter, r *http.Request) {
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		fmt.Printf("accept error: %v", err)
@@ -107,7 +107,7 @@ func (c *Config) wsHandle(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (c *Config) backend() {
+func (c *Data) backend() {
 
 }
 
