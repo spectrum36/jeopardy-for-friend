@@ -33,6 +33,8 @@ type Client struct {
 	Ws *websocket.Conn
 	Name string
 	Team Team
+	IsAdmin bool
+	IsGame bool
 }
 
 type Cat struct {
@@ -85,10 +87,33 @@ func (c *Config) wsHandle(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.CloseNow()
 
-}
+	q := r.URL.Query()
 
-func (c *Config) api(w http.ResponseWriter, r *http.Request) {
+	var id string
+	if q.Has("tab_id") {
+		id = q.Get("tab_id")
+	} else {
+		http.Error(w, "no uuid", http.StatusBadRequest)
+		return
+	}
 
+	c.mu.Lock()
+	switch {
+	case val, ok = c.Client[id]; ok:
+		//do something to refresh state here
+	case q.Has("admin"):
+		c.Client[id] = Client{Ws: conn, IsAdmin: true}
+		c.mu.Unlock()
+	case q.Has("game"):
+		c.Client[id] = Client{Ws: conn, IsGame: true}
+		c.mu.Unlock()
+	case q.Has("player"):
+		c.Client[id] = Client{Ws: conn}
+		c.mu.Unlock()
+	default:
+		http.Error(w, "no client role", http.StatusBadRequest)
+		return
+	}
 }
 
 func (c *Config) backend(){
@@ -112,7 +137,6 @@ func main() {
 	mux.HandleFunc("/main", c.game)
 	mux.HandleFunc("/admin", c.admin)
 	mux.HandleFunc("/ws", c.wsHandle)
-	mux.HandleFunc("/api", c.api)
 
 	srv := &http.Server{Handler: mux}
 

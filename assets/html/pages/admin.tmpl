@@ -1,5 +1,12 @@
 {{define "page:title"}}Scuffed Jeopardy{{end}}
 
 {{define "page:content"}}
+<main id="main-body" hx-ext="ws" ws-connect="/ws?">
+  
+</main>
 
+<script>
+  const ws = document.getElementById("main-body");
+  ws.setAttribute("main-body", `/ws?tab_id=${getTabId()}&admin`)
+</script>
 {{end}}

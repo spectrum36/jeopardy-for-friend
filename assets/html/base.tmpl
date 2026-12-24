@@ -41,10 +41,8 @@
     <script defer src="/static/js/htmx-ws-ext"></script>
 
   </head>
-  <body hx-headers='js:{"X-Tab-ID": getTabId()}'> 
-    <main>
-      {{template "page:content" .}}
-    </main>
+  <body> 
+    {{template "page:content" .}}
   </body>
 </html>
 {{end}}
