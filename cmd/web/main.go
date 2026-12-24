@@ -2,68 +2,59 @@ package main
 
 import (
 	"fmt"
+	"github.com/coder/websocket"
+	"github.com/goccy/go-yaml"
 	"net"
 	"net/http"
-	"github.com/goccy/go-yaml"
-	"github.com/coder/websocket"
 	"os"
 	"sync"
-	"errors"
 )
 
 type Action struct {
-	Id string `json:"tab_id"`
-	Name string `json:"name"`
+	Id     string `json:"tab_id"`
+	Name   string `json:"name"`
 	Action string `json:"action"`
 }
 
 type Config struct {
-	Jep []Cat `yaml:"jeopardy"`
-	mu sync.RWMutex
+	Jep    []Cat `yaml:"jeopardy"`
+	mu     sync.RWMutex
 	Client map[string]Client
-	Team map[string]Team
+	Team   map[string]Team
+	State int
 }
 
 type Team struct {
-	Name string
+	Name  string
 	Score int
 }
 
 type Client struct {
-	Ws *websocket.Conn
-	Name string
-	Team Team
+	Ws      *websocket.Conn
+	Name    string
+	Team    Team
 	IsAdmin bool
-	IsGame bool
+	IsGame  bool
 }
 
 type Cat struct {
-	Name string `yaml:"name"`
+	Name     string     `yaml:"name"`
 	Question []Question `yaml:"questions"`
 }
 
 type Question struct {
-	Amount int `yaml:"amount"`
+	Amount   int    `yaml:"amount"`
 	Question string `yaml:"question"`
-	Answer string `yaml:"answer"`
-	Image string `yaml:"image"`
+	Answer   string `yaml:"answer"`
+	Image    string `yaml:"image"`
 	Answered bool
 }
 
 func newConf() *Config {
 	return &Config{
 		Client: make(map[string]Client),
-		Team: make(map[string]Team),
+		Team:   make(map[string]Team),
 	}
-}
-
-func getUUID(w http.ResponseWriter, r *http.Request) (string, error) {
-	id := r.Header.Get("X-TAB-ID")
-	if id == "" {
-		http.Error(w, "missing tab id", http.StatusBadRequest)
-		return "", errors.New("missing tab id")
-	}
-	return id, nil
 }
 
 func (c *Config) game(w http.ResponseWriter, r *http.Request) {
@@ -77,7 +68,6 @@ func (c *Config) admin(w http.ResponseWriter, r *http.Request) {
 func (c *Config) player(w http.ResponseWriter, r *http.Request) {
 
 }
-
 
 func (c *Config) wsHandle(w http.ResponseWriter, r *http.Request) {
 	conn, err := websocket.Accept(w, r, nil)
@@ -97,10 +87,11 @@ func (c *Config) wsHandle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	_, ok := c.Client[id]
 	c.mu.Lock()
 	switch {
-	case val, ok = c.Client[id]; ok:
-		//do something to refresh state here
+	case ok:
+		c.mu.Unlock()
 	case q.Has("admin"):
 		c.Client[id] = Client{Ws: conn, IsAdmin: true}
 		c.mu.Unlock()
@@ -116,8 +107,8 @@ func (c *Config) wsHandle(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (c *Config) backend(){
-		
+func (c *Config) backend() {
+
 }
 
 func main() {
@@ -130,7 +121,7 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	
+
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/player", c.player)
@@ -145,9 +136,8 @@ func main() {
 		panic(err)
 	}
 	defer l.Close()
-	
+
 	go srv.Serve(l)
 
 	c.backend()
 }
-
