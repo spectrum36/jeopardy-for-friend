@@ -1,0 +1,50 @@
+{{define "base"}}
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>{{template "page:title" .}}</title>
+    <script>
+      function getTabID() {
+        let id = sessionStorage.getItem("tab_id");
+        if (!id) {
+          id = generateUUID();
+          sessionStorage.setItem("tab_id", id);
+        }
+        return id;
+      }
+
+      function generateUUID() {
+        if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+          return crypto.randomUUID();
+        }
+
+        const bytes = new Uint8Array(16);
+        crypto.getRandomValues(bytes);
+
+        bytes[6] = (bytes[6] & 0x0f) | 0x40;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+
+        const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0"));
+        return (
+          hex.slice(0, 4).join("") + "-" +
+          hex.slice(4, 6).join("") + "-" +
+          hex.slice(6, 8).join("") + "-" +
+          hex.slice(8, 10).join("") + "-" +
+          hex.slice(10, 16).join("")
+        );
+      }
+    </script>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="stylesheet" href="/static/css/style.css">
+    <script defer src="/static/js/htmx.min.js"></script>
+    <script defer src="/static/js/htmx-ws-ext"></script>
+
+  </head>
+  <body hx-headers='js:{"X-Tab-ID": getTabId()}'> 
+    <main>
+      {{template "page:content" .}}
+    </main>
+  </body>
+</html>
+{{end}}

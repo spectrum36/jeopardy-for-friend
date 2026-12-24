@@ -1,0 +1,109 @@
+jeopardy:
+  - name: "World Capitals"
+    questions:
+      - amount: 100
+        question: "This city is the capital of France."
+        answer: "Paris"
+      - amount: 200
+        question: "This city is the capital of Japan."
+        answer: "Tokyo"
+      - amount: 300
+        question: "This city is the capital of Canada."
+        answer: "Ottawa"
+      - amount: 400
+        question: "This city is the capital of Australia."
+        answer: "Canberra"
+      - amount: 500
+        question: "This city is the capital of Mongolia."
+        answer: "Ulaanbaatar"
+
+  - name: "Science"
+    questions:
+      - amount: 100
+        question: "This planet is known as the Red Planet."
+        answer: "Mars"
+      - amount: 200
+        question: "H2O is the chemical formula for this substance."
+        answer: "Water"
+      - amount: 300
+        question: "This gas is what plants mainly absorb for photosynthesis."
+        answer: "Carbon dioxide"
+      - amount: 400
+        question: "This organelle is often called the powerhouse of the cell."
+        answer: "Mitochondrion"
+      - amount: 500
+        question: "This element has the chemical symbol W."
+        answer: "Tungsten"
+
+  - name: "History"
+    questions:
+      - amount: 100
+        question: "He was the first president of the United States."
+        answer: "George Washington"
+      - amount: 200
+        question: "This ship sank in 1912 after hitting an iceberg."
+        answer: "Titanic"
+      - amount: 300
+        question: "This wall fell in 1989."
+        answer: "The Berlin Wall"
+      - amount: 400
+        question: "This ancient city was buried by Mount Vesuvius in 79 AD."
+        answer: "Pompeii"
+      - amount: 500
+        question: "This 1215 charter limited the power of the English king."
+        answer: "Magna Carta"
+
+  - name: "Computers"
+    questions:
+      - amount: 100
+        question: "CPU stands for this."
+        answer: "Central Processing Unit"
+      - amount: 200
+        question: "Linus Torvalds created this operating system kernel."
+        answer: "Linux"
+      - amount: 300
+        question: "This is the default port for HTTPS."
+        answer: "443"
+      - amount: 400
+        question: "Go's mascot is this animal."
+        answer: "A gopher"
+      - amount: 500
+        question: "She is often credited with writing the first computer program."
+        answer: "Ada Lovelace"
+
+  - name: "Animals"
+    questions:
+      - amount: 100
+        question: "This is the largest living land animal."
+        answer: "African elephant"
+      - amount: 200
+        question: "This is the only mammal capable of true flight."
+        answer: "Bat"
+      - amount: 300
+        question: "A group of crows is called this."
+        answer: "A murder"
+      - amount: 400
+        question: "This egg-laying mammal has a duck-like bill."
+        answer: "Platypus"
+      - amount: 500
+        question: "An octopus has this many hearts."
+        answer: "Three"
+
+  - name: "Potpourri"
+    questions:
+      - amount: 100
+        question: "This is the number of sides on a hexagon."
+        answer: "Six"
+      - amount: 200
+        question: "Mixing blue and yellow paint makes this color."
+        answer: "Green"
+      - amount: 300
+        question: "He wrote Romeo and Juliet."
+        answer: "William Shakespeare"
+      - amount: 400
+        question: "This is the largest ocean on Earth."
+        answer: "Pacific Ocean"
+      - amount: 500
+        question: "This is the smallest prime number."
+        answer: "Two"
+

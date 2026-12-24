@@ -1,0 +1,20 @@
+.jeopardy-grid {
+  display: grid;
+  grid-template-columns: auto auto auto;
+  padding: 5px;
+}
+
+.jeopardy-grid div {
+  background-color: white;
+  border: 1px solid black;
+  font-size: 30px;
+  text-align: center;
+  padding: 10px
+}
+
+.jeopardy-header {
+  grid-area: header;
+  padding: 30px;
+  text-align: center;
+  font-size: 35px;
+}

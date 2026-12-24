@@ -1,3 +1,1 @@
-"# Simple-Game-Show-Engine" 
-The purpose of this engine is to play Jeopardy.
-The purpose of Jeopardy is to have fun.
+This is a jeopardy game I'm making for a friend, it uses htmx for the frontend
