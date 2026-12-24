@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"sync"
+	"main/assets"
 )
 
 type Action struct {
@@ -131,8 +132,11 @@ func main() {
 		panic(err)
 	}
 
+	fs := http.FileServerFS(assets.StaticFiles)
+
 	mux := http.NewServeMux()
 
+	mux.Handle("GET /static", http.StripPrefix("/static", fs))
 	mux.HandleFunc("/player", c.player)
 	mux.HandleFunc("/main", c.game)
 	mux.HandleFunc("/admin", c.admin)
