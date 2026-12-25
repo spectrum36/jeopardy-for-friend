@@ -1,0 +1,14 @@
+{{define "jeopardy:grid"}}
+<div id="jeopardy-grid">
+  {{range $j, $c :=  .Jep}}
+    <div>{{$c.Name}}</div>
+    {{range $i, $q := .Questions}}
+      {{if not $q.Answered}}
+        <div id="{{$j}}-{{$i}}" hx-vals='{"q_col":"{{$j}}", "q_row":"{{$i}}}"' hx:ws-send>${{$q.Amount}}</div>
+      {{else}}
+        <div id="{{$j}}-{{$i}}"></div>
+      {{end}}
+    {{end}}
+  {{end}}
+</div>
+{{end}}

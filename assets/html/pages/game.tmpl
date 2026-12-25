@@ -1,12 +1,13 @@
 {{define "page:title"}}Scuffed Jeopardy{{end}}
 
 {{define "page:content"}}
-<main id="main-body" hx-ext="ws" ws-connect="/ws?">
-  
+<main id="main-body" hx-ws:connect="/ws">
+  <p>this is the game screen</p>
+  {{template "jeopardy:grid" .}} 
 </main>
 
 <script>
   const ws = document.getElementById("main-body");
-  ws.setAttribute("main-body", `/ws?tab_id=${getTabId()}&game`)
+  ws.setAttribute("hx-ws:connect", `/ws?tab_id=${getTabID()}&game`)
 </script>
 {{end}}

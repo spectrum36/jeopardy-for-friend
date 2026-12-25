@@ -1,9 +1,30 @@
 {{define "page:title"}}Scuffed Jeopardy{{end}}
 
 {{define "page:content"}}
-<main id="main-body" hx-ext="ws" ws-connect="/ws?">
-  
+<main id="main-body" hx-ws:connect="/ws?">
+  <div id="clients">
+    
+  </div>
+
+  <div id="teams">
+
+  </div>
+
+  <div id="buttons">
+    <form hx-ws:send>
+     <input name="action" value="makeTeam">
+     <button>Make New Team</button>
+    </form>
+    <form hx-ws:send>
+      <input name="action" value="start">
+      <button>Start Jeopardizing It</button>
+    </form>
+  </div>
 </main>
+
+<script id="client-selection">
+
+</script>
 
 <script>
   const ws = document.getElementById("main-body");
