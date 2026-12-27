@@ -1,10 +1,29 @@
-{{define "jeopardy:grid"}}
+{{define "jeopardy:grid:admin"}}
 <div id="jeopardy-grid">
   {{range $j, $c :=  .Jep}}
     <div>{{$c.Name}}</div>
     {{range $i, $q := .Questions}}
       {{if not $q.Answered}}
-        <div id="{{$j}}-{{$i}}" hx-vals='{"q_col":"{{$j}}", "q_row":"{{$i}}}"' hx:ws-send>${{$q.Amount}}</div>
+        <div id="{{$j}}-{{$i}}" class="cell question" style="view-transition-name: {{$j}}-{{$i}}">
+          <button id="jeopardy-grid-button" hx-ws:send hx-vals='{"q_col": {{$j}}, "q_row": {{$i}}, "action": "grid-select"}' value="action">${{$q.Amount}}</button>
+        </div>
+      {{else}}
+        <div id="{{$j}}-{{$i}}"></div>
+      {{end}}
+    {{end}}
+  {{end}}
+</div>
+{{end}}
+
+{{define "jeopardy:grid:static"}}
+<div id="jeopardy-grid">
+  {{range $j, $c :=  .Jep}}
+    <div>{{$c.Name}}</div>
+    {{range $i, $q := .Questions}}
+      {{if not $q.Answered}}
+        <div id="{{$j}}-{{$i}}" class="cell question" style="view-transition-name: {{$j}}-{{$i}}">
+          ${{$q.Amount}}
+        </div>
       {{else}}
         <div id="{{$j}}-{{$i}}"></div>
       {{end}}

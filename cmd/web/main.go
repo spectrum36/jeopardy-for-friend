@@ -15,7 +15,10 @@ import (
 
 type Action struct {
 	Headers map[string]string `json:"headers"`
+	Id      string            `json:"tab_id"`
 	Action  string            `json:"action"`
+	Col     int               `json:"q_col"`
+	Row     int               `json:"q_row"`
 }
 
 type Outbound struct {
@@ -41,11 +44,10 @@ type Team struct {
 }
 
 type Client struct {
-	Out     chan Outbound
-	Name    string
-	Team    Team
-	IsAdmin bool
-	IsGame  bool
+	Out  chan Outbound
+	Name string
+	Team Team
+	Role string
 }
 
 type Cat struct {
@@ -85,6 +87,11 @@ func (c *Data) game(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *Data) admin(w http.ResponseWriter, r *http.Request) {
+	err := c.html.render(w, 200, c, "base", "pages/admin.tmpl")
+	if err != nil {
+		http.Error(w, http.StatusText(500), 500)
+		panic(err)
+	}
 
 }
 
@@ -121,14 +128,20 @@ func (c *Data) wsHandle(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
 	switch {
 	case ok:
+		if q.Has("admin") {
+			c.Client[id].Role = "admin"
+		} else if q.Has("game") {
+			c.Client[id].Role = "game"
+		} else if q.Has("player") {
+			c.Client[id].Role = "player"
+		}
 		c.Client[id].Out = out
 	case q.Has("admin"):
-		c.Client[id] = &Client{Out: out, IsAdmin: true}
+		c.Client[id] = &Client{Out: out, Role: "admin"}
 	case q.Has("game"):
-		c.Client[id] = &Client{Out: out, IsGame: true}
-		fmt.Println("accepted game websocket")
+		c.Client[id] = &Client{Out: out, Role: "game"}
 	case q.Has("player"):
-		c.Client[id] = &Client{Out: out}
+		c.Client[id] = &Client{Out: out, Role: "player"}
 	default:
 		conn.Close(websocket.StatusPolicyViolation, "no role")
 		c.mu.Unlock()
@@ -136,7 +149,6 @@ func (c *Data) wsHandle(w http.ResponseWriter, r *http.Request) {
 	}
 	c.mu.Unlock()
 	ctx, cancel := context.WithCancel(r.Context())
-
 	defer cancel()
 
 	go func() {
@@ -144,13 +156,13 @@ func (c *Data) wsHandle(w http.ResponseWriter, r *http.Request) {
 		var a Action
 		for {
 			err := wsjson.Read(ctx, conn, &a)
-			fmt.Println("got json package")
 			if err != nil {
 				return
 			}
-
+			a.Id = id
 			select {
 			case <-ctx.Done():
+				fmt.Println("read closed")
 				return
 			case c.In <- a:
 			}
@@ -160,6 +172,7 @@ func (c *Data) wsHandle(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-ctx.Done():
+			fmt.Println("write closed")
 			return
 		case m := <-out:
 			wsjson.Write(ctx, conn, m)
@@ -167,12 +180,66 @@ func (c *Data) wsHandle(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (c *Data) backend() {
-
-	for i := range c.In {
-		fmt.Println(i)
+func (c *Data) buzzer() {
+	for a := range c.In {
+		if a.Action == "buzz" {
+			break
+		} else if a.Action == "return-to-grid" || a.Action == "show-answer" {
+			return
+		}
 	}
 
+	for id := range c.Client {
+		switch c.Client[id].Role {
+		case "admin":
+
+		case "player":
+
+		default:
+
+		}
+	}
+}
+
+func (c *Data) backend() {
+	var o Outbound
+	for i := range c.In {
+		switch i.Action {
+		case "grid-select":
+			for id := range c.Client {
+				q := c.Jep[i.Col].Questions[i.Row]
+				p := fmt.Sprintf(`
+				<div id="%d-%d" class="cell expanded" hx-swap-oob="outerHTML transition:true" style="view-transition-name: %d-%d">
+				<div><h3>%s for $%d:</h3></div>
+				<div><p>%s</p></div>
+				`, i.Col, i.Row, i.Col, i.Row, c.Jep[i.Col].Name, q.Amount, q.Question)
+				switch c.Client[id].Role {
+				case "admin":
+					p = p + fmt.Sprintf(`
+						<div><h6>Answer:<h6></div>
+						<div><p>%s<p></div>
+						<div id="admin-buttons">
+							<button type="button" id="activate-buzzer" hx-ws:send hx-vals='{"action": "unlock-buzzer"}'>unlock buzzers</button>
+							<button type="button" id="return-button" hx-ws:send hx-vals='{"action": "return-to-grid"}'>return to grid</button>
+						</div>
+				`, q.Answer)
+				case "player":
+					p = p + fmt.Sprintf("penis placeholder")
+				default:
+					p = p + "</div>"
+				}
+				o = Outbound{Content: p}
+				c.Client[id].Out <- o
+			}
+		case "return-to-grid":
+			for id := range c.Client {
+				o = Outbound{Content: fmt.Sprintf(`<div id="%d-%d" class="cell" hx-swap-oob="outerHTML transition:true"></div>`, i.Col, i.Row)}
+				c.Client[id].Out <- o
+			}
+		case "unlock-buzzer":
+			go c.buzzer()
+		}
+	}
 }
 
 func main() {
@@ -185,8 +252,6 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-
-	c.Jep[1].Questions[0].Answered = true
 
 	fs := http.FileServerFS(assets.StaticFiles)
 

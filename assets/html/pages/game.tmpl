@@ -1,9 +1,9 @@
 {{define "page:title"}}Scuffed Jeopardy{{end}}
 
 {{define "page:content"}}
-<main id="main-body" hx-ws:connect="/ws">
+<main>
   <p>this is the game screen</p>
-  {{template "jeopardy:grid" .}} 
+  {{template "jeopardy:grid:static" .}} 
 </main>
 
 <script>

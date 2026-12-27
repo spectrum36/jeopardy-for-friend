@@ -41,7 +41,7 @@
     <script src="/static/js/hx-ws.js"></script>
 
   </head>
-  <body> 
+  <body id="main-body" hx-ws:connect="/ws"> 
     {{template "page:content" .}}
   </body>
 </html>
