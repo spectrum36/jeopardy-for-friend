@@ -13,14 +13,17 @@ import (
 	"sync"
 )
 
+//inbound json package
 type Action struct {
 	Headers map[string]string `json:"headers"`
 	Id      string            `json:"tab_id"`
 	Action  string            `json:"action"`
 	Col     int               `json:"q_col"`
 	Row     int               `json:"q_row"`
+	Amount  int               `json:"amount"`
 }
 
+//outbound json package
 type Outbound struct {
 	Content string `json:"content"`
 	Target  string `json:"target"`
@@ -28,25 +31,32 @@ type Outbound struct {
 	Select  string `json:"select"`
 }
 
+//the megastruct, this holds all of the program data
 type Data struct {
 	Jep    []Cat `yaml:"jeopardy"`
 	mu     sync.RWMutex
 	Client map[string]*Client
-	Team   map[string]*Team
-	State  int
+	Game   *Game
 	In     chan Action
 	html   *htmlRenderer
 }
 
+//game stuff, gets reset by the reset function, I can't think of a better way to store teams
+type Game struct {
+	State  int
+	Buzzer bool
+	Team   map[string]*Team
+	Member map[string]*Team
+}
+
 type Team struct {
-	Name  string
+	Name string
 	Score int
 }
 
 type Client struct {
 	Out  chan Outbound
 	Name string
-	Team Team
 	Role string
 }
 
@@ -63,22 +73,26 @@ type Question struct {
 	Answered bool
 }
 
-func newConf() *Data {
+//initializes the data struct
+func newData() *Data {
 	h, err := newRenderer(assets.HtmlFiles, "base.tmpl", "partials/*.tmpl")
 	if err != nil {
 		panic(err)
 	}
 	d := &Data{
 		Client: make(map[string]*Client),
-		Team:   make(map[string]*Team),
 		In:     make(chan Action, 16),
 		html:   h,
+		Game: &Game{
+			Team: make(map[string]*Team),
+			Member: make(map[string]*Team),
+		},
 	}
 	return d
 }
 
-func (c *Data) game(w http.ResponseWriter, r *http.Request) {
-	err := c.html.render(w, 200, c, "base", "pages/game.tmpl")
+func (d *Data) game(w http.ResponseWriter, r *http.Request) {
+	err := d.html.render(w, 200, d, "base", "pages/game.tmpl")
 	if err != nil {
 		http.Error(w, http.StatusText(500), 500)
 		panic(err)
@@ -86,8 +100,8 @@ func (c *Data) game(w http.ResponseWriter, r *http.Request) {
 
 }
 
-func (c *Data) admin(w http.ResponseWriter, r *http.Request) {
-	err := c.html.render(w, 200, c, "base", "pages/admin.tmpl")
+func (d *Data) admin(w http.ResponseWriter, r *http.Request) {
+	err := d.html.render(w, 200, d, "base", "pages/admin.tmpl")
 	if err != nil {
 		http.Error(w, http.StatusText(500), 500)
 		panic(err)
@@ -95,11 +109,12 @@ func (c *Data) admin(w http.ResponseWriter, r *http.Request) {
 
 }
 
-func (c *Data) player(w http.ResponseWriter, r *http.Request) {
+func (d *Data) player(w http.ResponseWriter, r *http.Request) {
 
 }
 
-func (c *Data) wsHandle(w http.ResponseWriter, r *http.Request) {
+//websocket handler, it makes sure the client connecting has a uuid, assigns the client an outbound channel, then concurrently reads from and writes to the websocket
+func (d *Data) wsHandle(w http.ResponseWriter, r *http.Request) {
 	fmt.Println("websocket connection attempted")
 	q := r.URL.Query()
 
@@ -124,30 +139,31 @@ func (c *Data) wsHandle(w http.ResponseWriter, r *http.Request) {
 	defer conn.Close(websocket.StatusNormalClosure, "fuck outta here")
 
 	out := make(chan Outbound, 16)
-	_, ok := c.Client[id]
-	c.mu.Lock()
+	d.mu.Lock()
+	_, ok := d.Client[id]
 	switch {
 	case ok:
 		if q.Has("admin") {
-			c.Client[id].Role = "admin"
+			d.Client[id].Role = "admin"
 		} else if q.Has("game") {
-			c.Client[id].Role = "game"
+			d.Client[id].Role = "game"
 		} else if q.Has("player") {
-			c.Client[id].Role = "player"
+			d.Client[id].Role = "player"
 		}
-		c.Client[id].Out = out
+		d.Client[id].Out = out
+		d.mu.Unlock()
 	case q.Has("admin"):
-		c.Client[id] = &Client{Out: out, Role: "admin"}
+		d.Client[id] = &Client{Out: out, Role: "admin"}
 	case q.Has("game"):
-		c.Client[id] = &Client{Out: out, Role: "game"}
+		d.Client[id] = &Client{Out: out, Role: "game"}
 	case q.Has("player"):
-		c.Client[id] = &Client{Out: out, Role: "player"}
+		d.Client[id] = &Client{Out: out, Role: "player"}
 	default:
 		conn.Close(websocket.StatusPolicyViolation, "no role")
-		c.mu.Unlock()
+		d.mu.Unlock()
 		return
 	}
-	c.mu.Unlock()
+	d.mu.Unlock()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
@@ -164,7 +180,7 @@ func (c *Data) wsHandle(w http.ResponseWriter, r *http.Request) {
 			case <-ctx.Done():
 				fmt.Println("read closed")
 				return
-			case c.In <- a:
+			case d.In <- a:
 			}
 		}
 	}()
@@ -180,40 +196,21 @@ func (c *Data) wsHandle(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (c *Data) buzzer() {
-	for a := range c.In {
-		if a.Action == "buzz" {
-			break
-		} else if a.Action == "return-to-grid" || a.Action == "show-answer" {
-			return
-		}
-	}
-
-	for id := range c.Client {
-		switch c.Client[id].Role {
-		case "admin":
-
-		case "player":
-
-		default:
-
-		}
-	}
-}
-
-func (c *Data) backend() {
+//the megaswitch, the entire game lives here
+func (d *Data) backend() {
 	var o Outbound
-	for i := range c.In {
+	for i := range d.In {
 		switch i.Action {
+		//sends html fragment to select grid space and show it over entire screen
 		case "grid-select":
-			for id := range c.Client {
-				q := c.Jep[i.Col].Questions[i.Row]
+			for id := range d.Client {
+				q := d.Jep[i.Col].Questions[i.Row]
 				p := fmt.Sprintf(`
 				<div id="%d-%d" class="cell expanded" hx-swap-oob="outerHTML transition:true" style="view-transition-name: %d-%d">
 				<div><h3>%s for $%d:</h3></div>
 				<div><p>%s</p></div>
-				`, i.Col, i.Row, i.Col, i.Row, c.Jep[i.Col].Name, q.Amount, q.Question)
-				switch c.Client[id].Role {
+				`, i.Col, i.Row, i.Col, i.Row, d.Jep[i.Col].Name, q.Amount, q.Question)
+				switch d.Client[id].Role {
 				case "admin":
 					p = p + fmt.Sprintf(`
 						<div><h6>Answer:<h6></div>
@@ -229,26 +226,76 @@ func (c *Data) backend() {
 					p = p + "</div>"
 				}
 				o = Outbound{Content: p}
-				c.Client[id].Out <- o
+				d.Client[id].Out <- o
 			}
 		case "return-to-grid":
-			for id := range c.Client {
+			d.Game.Buzzer = false
+			for id := range d.Client {
 				o = Outbound{Content: fmt.Sprintf(`<div id="%d-%d" class="cell" hx-swap-oob="outerHTML transition:true"></div>`, i.Col, i.Row)}
-				c.Client[id].Out <- o
+				d.Client[id].Out <- o
 			}
 		case "unlock-buzzer":
-			go c.buzzer()
+			d.Game.Buzzer = true
+			for id := range d.Client {
+				switch d.Client[id].Role {
+				case "admin":
+					o = Outbound{Content: `<button type="button" id="activate-buzzer">buzzers unlocked</button>`}
+					d.Client[id].Out <- o	
+				case "player":
+
+				default:
+
+				}
+			}
+		case "buzzer":
+			if !d.Game.Buzzer {
+				break
+			}
+			d.Game.Buzzer = false
+			for id := range d.Client {
+				switch d.Client[id].Role {
+				case "admin":
+
+				case "player":
+
+				default:
+
+				}
+			}
+
+		case "add-team":
+
+		case "add-to-team":
+
+		case "correct":
+
+		case "incorrect":
+
+		case "nobody-got-it":
+
+		case "set-name":
+
+		case "reset":
+
+		case "manual-points":
+
+		case "start-game":
+
+		case "change-team-name":
+
+		case "change-player-name":
+
 		}
 	}
 }
 
 func main() {
-	c := newConf()
+	d := newData()
 	f, err := os.ReadFile("configs/questions.yaml")
 	if err != nil {
 		panic(err)
 	}
-	err = yaml.Unmarshal(f, c)
+	err = yaml.Unmarshal(f, d)
 	if err != nil {
 		panic(err)
 	}
@@ -258,10 +305,10 @@ func main() {
 	mux := http.NewServeMux()
 
 	mux.Handle("GET /static/", http.StripPrefix("/static", fs))
-	mux.HandleFunc("/player", c.player)
-	mux.HandleFunc("/main", c.game)
-	mux.HandleFunc("/admin", c.admin)
-	mux.HandleFunc("GET /ws", c.wsHandle)
+	mux.HandleFunc("/player", d.player)
+	mux.HandleFunc("/main", d.game)
+	mux.HandleFunc("/admin", d.admin)
+	mux.HandleFunc("GET /ws", d.wsHandle)
 
 	srv := &http.Server{Handler: mux}
 
@@ -273,5 +320,5 @@ func main() {
 
 	go srv.Serve(l)
 	fmt.Println("server up")
-	c.backend()
+	d.backend()
 }
