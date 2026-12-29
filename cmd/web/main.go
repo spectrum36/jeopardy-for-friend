@@ -12,7 +12,10 @@ import (
 	"os"
 )
 
-// state values for
+//question types
+type QuestionType string
+
+// state values
 type State int
 
 const (
@@ -33,7 +36,7 @@ const (
 type EventType string
 
 const (
-	EvInit       EventType = "starting_screen"
+	EvInit       EventType = "init_screen_shown"
 	EvName       EventType = "name_inputted"
 	EvNameChange EventType = "player_name_change"
 	EvTeamCreate EventType = "team_created"
@@ -53,7 +56,8 @@ const (
 	EvFinal      EventType = "final_jeopardy_initiated"
 	EvEnd        EventType = "game_finished"
 	EvReset      EventType = "game_restarted"
-	EvUndo EventType = "someone_fucked_up"
+	EvUndoRuling EventType = "undone_ruling"
+	EvUndoBuzzer EventType = "rearmed_buzzer"
 )
 
 type Event struct {
@@ -69,10 +73,10 @@ type Event struct {
 	Question *Question `json:"question,omitempty"`
 }
 
-type WsMessage struct {
+type Outbound struct {
 	Kind  string `json:"kind"`
 	Seq   uint64 `json:"seq"`
-	Event *Event `json:"Event,omitempty"`
+	Event *Event `json:"event,omitempty"`
 	Game  *Game  `json:"game,omitempty"`
 }
 
@@ -89,14 +93,6 @@ type Action struct {
 	Team    string            `json:"team"`
 	Role    string
 	Out     chan Outbound
-}
-
-// outbound json package
-type Outbound struct {
-	Content string `json:"content"`
-	Target  string `json:"target"`
-	Swap    string `json:"swap"`
-	Select  string `json:"select"`
 }
 
 // the megastruct, this holds all of the program data
@@ -117,17 +113,17 @@ type Config struct {
 
 // game stuff, gets reset by the reset function, I can't think of a better way to store teams
 type Game struct {
-	Seq uint64
-	Answered [][]int
-	State  State
-	Buzzer bool
-	Team   map[string]*Team
+	Seq uint64 `json:"seq"`
+	Answered [][]int `json:"answered"`
+	State  State `json:"state"`
+	Buzzer bool `json:"buzzer"`
+	Team   map[string]*Team `json:"team"`
 }
 
 type Team struct {
-	Name   string
-	Score  int
-	Member []string
+	Name   string `json:"name"`
+	Score  int `json:"score"`
+	Member []string `json:"member"`
 }
 
 type Client struct {
@@ -155,7 +151,7 @@ type Question struct {
 type Image struct {
 	Clue string `yaml:"clue"`
 	Reveal string `yaml:"reveal"`
-	Mosaic map[string]string `yaml:"mosaic"`
+	Mosaic []string `yaml:"mosaic"`
 }
 
 // initializes the data struct
