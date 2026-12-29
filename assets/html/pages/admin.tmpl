@@ -8,6 +8,6 @@
 
 <script>
   const ws = document.getElementById("main-body");
-  ws.setAttribute("hx-ws:connect", `/ws?tab_id=${getTabID()}&admin`)
+  ws.setAttribute("hx-ws:connect", `/ws?tab_id=${getTabID()}&role=admin`)
 </script>
 {{end}}
