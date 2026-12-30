@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strings"
+	"path"
 )
 
 type Role string
@@ -170,6 +172,26 @@ type Image struct {
 	Mosaic []string `yaml:"mosaic"`
 }
 
+func frontend(w http.ResponseWriter, r *http.Request) {
+	fe := http.FileServer(http.FS(assets.Frontend))
+	c := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+	
+	if c == "" {
+		c = "index.html"
+	}
+	_, err := assets.Frontend.Open(c)
+	switch {
+	case os.IsNotExist(err):
+		r.URL.Path = "/"
+		fe.ServeHTTP(w, r)
+	case err == nil:
+		fe.ServeHTTP(w,r)
+	default:
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+	}	
+}
+
+
 // initializes the data struct
 func newData() *Data {
 	d := &Data{
@@ -193,19 +215,7 @@ func (d *Data) render(id string, o Outbound, ev *Event) {
 	}
 }
 
-func (d *Data) game(w http.ResponseWriter, r *http.Request) {
-
-}
-
-func (d *Data) admin(w http.ResponseWriter, r *http.Request) {
-
-}
-
-func (d *Data) player(w http.ResponseWriter, r *http.Request) {
-
-}
-
-// sends to all clients, leave the oppurtunity for single client rendering
+// sends to all clients, seperate funcsto leave the oppurtunity for single client rendering
 func (d *Data) send(o Outbound, ev Event) {
 	for id, c := range d.Client {
 		o.Role = c.Role
@@ -361,6 +371,7 @@ func (d *Data) step(ev Event) (Event, bool) {
 		if g.State != Buzzed {
 			return ev, false
 		}
+		g.Answered[ev.Col][ev.Row] = true
 		g.Team[ev.Team].Score += ev.Amount
 		g.State = Reveal
 
@@ -368,8 +379,8 @@ func (d *Data) step(ev Event) (Event, bool) {
 		if g.State != Unlock && g.State != GridSelect {
 			return ev, false
 		}
+		g.Answered[ev.Col][ev.Row] = true
 		g.State = Reveal
-
 	case EvIncorrect:
 		if g.State != Buzzed {
 			return ev, false
@@ -454,10 +465,9 @@ func main() {
 	mux := http.NewServeMux()
 
 	mux.Handle("GET /static/", http.StripPrefix("/static", fs))
-	mux.HandleFunc("/player", d.player)
-	mux.HandleFunc("/main", d.game)
-	mux.HandleFunc("/admin", d.admin)
 	mux.HandleFunc("GET /ws", d.wsHandle)
+
+	mux.HandleFunc("/", frontend)	
 
 	srv := &http.Server{Handler: mux}
 
