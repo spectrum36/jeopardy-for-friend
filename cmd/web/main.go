@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 )
 
 type Role string
@@ -29,19 +30,6 @@ const (
 	Quicktime QuestionType = "quicktime"
 )
 
-// actions
-type Action string
-
-const (
-	ActIntro      Action = "intro"
-	ActReqState   Action = "req_state"
-	ActRegister   Action = "register"
-	ActStartIntro Action = "start_intro"
-	ActGridSelect Action = "grid_select"
-	ActGridShow   Action = "grid_show"
-	ActGridReturn Action = "grid_return"
-)
-
 // state values
 type State string
 
@@ -53,6 +41,7 @@ const (
 	GridShow   State = "grid_show"
 	Intro      State = "category_show"
 	Over       State = "game_over"
+	Reset      State = "reset"
 	Reveal     State = "reveal"
 	Starting   State = "init"
 	Unlock     State = "unlock"
@@ -62,67 +51,64 @@ const (
 type EventType string
 
 const (
-	EvBuzz        EventType = "buzzer_pressed"
-	EvCorrect     EventType = "correct_answer"
-	EvEnd         EventType = "game_finished"
-	EvFinal       EventType = "final_jeopardy_initiated"
-	EvGridReturn  EventType = "returned_to_grid"
-	EvGridSelect  EventType = "grid_space_selected"
-	EvGridShow    EventType = "grid_shown"
-	EvHideSecret  EventType = "secret_hidden"
-	EvIncorrect   EventType = "incorrect_answer"
-	EvInit        EventType = "init_screen_shown"
-	EvName        EventType = "name_inputted"
-	EvNameChange  EventType = "player_name_change"
-	EvReset       EventType = "game_restarted"
-	EvShowImage   EventType = "image_shown"
-	EvShowSecret  EventType = "secret_revealed"
-	EvStart       EventType = "game_started"
-	EvStateUpdate EventType = "state_update"
-	EvTeamAssign  EventType = "player_added_to_team"
-	EvTeamChange  EventType = "team_name_changed"
-	EvTeamCreate  EventType = "team_created"
-	EvTeamName    EventType = "team_name_added"
-	EvUnanswered  EventType = "nobody_got_it_right"
-	EvUndoBuzzer  EventType = "rearmed_buzzer"
-	EvUndoSelect  EventType = "undid_grid_selection"
-	EvUndoRuling  EventType = "undone_ruling"
-	EvUnlock      EventType = "buzzer_unlocked"
+	EvPass         EventType = "ev_pass"
+	EvBuzz         EventType = "ev_buzz"
+	EvCorrect      EventType = "ev_correct"
+	EvEnd          EventType = "ev_end"
+	EvFinal        EventType = "ev_final"
+	EvGridReturn   EventType = "ev_grid_refurn"
+	EvGridSelect   EventType = "ev_grid_select"
+	EvGridShow     EventType = "ev_grid_show"
+	EvHideSecret   EventType = "ev_hide_secret"
+	EvIncorrect    EventType = "ev_incorrect"
+	EvInit         EventType = "ev_init"
+	EvName         EventType = "ev_name"
+	EvNameChange   EventType = "ev_name_change"
+	EvRegister     EventType = "ev_register"
+	EvReset        EventType = "ev_reset"
+	EvShowImage    EventType = "ev_show_image"
+	EvShowSecret   EventType = "ev_show_secret"
+	EvStart        EventType = "ev_start"
+	EvStateRequest EventType = "ev_state_request"
+	EvTeamAssign   EventType = "ev_team_assign"
+	EvTeamChange   EventType = "ev_team_change"
+	EvTeamCreate   EventType = "ev_team_create"
+	EvTeamName     EventType = "ev_team_name"
+	EvUnanswered   EventType = "ev_unanswered"
+	EvUndo         EventType = "ev_undo"
+	EvUnlock       EventType = "ev_unlock"
 )
 
 type Event struct {
 	Seq      uint64    `json:"seq"`
 	Kind     EventType `json:"type"`
+	Game     *Game     `json:"game,omitempty"`
 	Target   uint64    `json:"target,omitempty"`
 	Col      int       `json:"col,omitempty"`
 	Row      int       `json:"row,omitempty"`
 	Client   string    `json:"client,omitempty"`
-	Amount   string    `json:"amount,omitempty"`
+	Amount   int       `json:"amount,omitempty"`
 	Team     string    `json:"team,omitempty"`
 	Question *Question `json:"question,omitempty"`
+	PlayerName string `json:"player_name,omitempty"`
+	TeamName string `json:"team_name,omitempty"`
 }
 
+// outbound json package
 type Outbound struct {
-	Seq   uint64 `json:"seq"`
-	Event *Event `json:"event,omitempty"`
-	Game  *Game  `json:"game,omitempty"`
-	Col   int    `json:"q_col,omitempty"`
-	Row   int    `json:"q_row,omitempty"`
-	Role  Role   `json:"role,omitempty"`
+	Seq    uint64            `json:"seq"`
+	Event  *Event            `json:"event,omitempty"`
+	Role   Role              `json:"role"`
+	Assets map[string]string `json:"assets,omitempty"`
+	Board  []Cat             `json:"board,omitempty"`
 }
 
 // inbound json package
 type Inbound struct {
-	Id     string `json:"tab_id"`
-	Kind   Action `json:"kind"`
-	Col    int    `json:"q_col"`
-	Row    int    `json:"q_row"`
-	Amount int    `json:"amount"`
-	Answer bool   `json:"answer"`
-	Player string `json:"player"`
-	Team   string `json:"team"`
-	Role   Role
-	Out    chan Outbound
+	Id    string
+	Event Event `json:"kind"`
+	Role  Role
+	Out   chan Outbound
 }
 
 // the megastruct, this holds all of the program data
@@ -132,21 +118,23 @@ type Data struct {
 	Client map[string]*Client
 	Game   *Game
 	In     chan Inbound
-	html   *htmlRenderer
 	Log    []Event
 }
 
 type Config struct {
-	Buzzer string `yaml:"buzzer"`
+	Buzzer    string `yaml:"buzzer"`
+	Deduction bool   `yaml:"deduction"`
 }
 
 // game stuff, gets reset by the reset function, I can't think of a better way to store teams
 type Game struct {
-	Seq      uint64           `json:"seq"`
-	Answered [][]int          `json:"answered"`
-	State    State            `json:"state"`
-	Buzzer   bool             `json:"buzzer"`
-	Team     map[string]*Team `json:"team"`
+	Seq       uint64              `json:"seq"`
+	Answered  [][]bool            `json:"answered"`
+	LockedOut map[string]struct{} `json:"locked_out"`
+	State     State               `json:"state"`
+	Buzzer    bool                `json:"buzzer"`
+	Team      map[string]*Team    `json:"team"`
+	Secret    bool                `json:"show_secret"`
 }
 
 type Team struct {
@@ -184,14 +172,9 @@ type Image struct {
 
 // initializes the data struct
 func newData() *Data {
-	h, err := newRenderer(assets.HtmlFiles, "base.tmpl", "partials/*.tmpl")
-	if err != nil {
-		panic(err)
-	}
 	d := &Data{
 		Client: make(map[string]*Client),
 		In:     make(chan Inbound, 64),
-		html:   h,
 		Game: &Game{
 			Team:  make(map[string]*Team),
 			State: Starting,
@@ -201,8 +184,6 @@ func newData() *Data {
 }
 
 func (d *Data) render(id string, o Outbound, ev *Event) {
-	o.Game = d.Game
-	o.Seq = d.Game.Seq
 	o.Event = ev
 	select {
 	case d.Client[id].Out <- o:
@@ -213,33 +194,15 @@ func (d *Data) render(id string, o Outbound, ev *Event) {
 }
 
 func (d *Data) game(w http.ResponseWriter, r *http.Request) {
-	err := d.html.render(w, 200, d, "base", "pages/game.tmpl")
-	if err != nil {
-		http.Error(w, http.StatusText(500), 500)
-		fmt.Println(err)
-		return
-	}
 
 }
 
 func (d *Data) admin(w http.ResponseWriter, r *http.Request) {
-	err := d.html.render(w, 200, d, "base", "pages/admin.tmpl")
-	if err != nil {
-		http.Error(w, http.StatusText(500), 500)
-		fmt.Println(err)
-		return
-	}
 
 }
 
-// sends json package to client for rendering
 func (d *Data) player(w http.ResponseWriter, r *http.Request) {
-	err := d.html.render(w, 200, d, "base", "pages/player.tmpl")
-	if err != nil {
-		http.Error(w, http.StatusText(500), 500)
-		fmt.Println(err)
-		return
-	}
+
 }
 
 // sends to all clients, leave the oppurtunity for single client rendering
@@ -276,9 +239,9 @@ func (d *Data) wsHandle(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case q.Has("role"):
 		a := Inbound{
-			Kind: ActRegister,
-			Id:   id,
-			Out:  out,
+			Event: Event{Kind: EvRegister},
+			Id:    id,
+			Out:   out,
 		}
 		switch q.Get("role") {
 		case "admin":
@@ -310,18 +273,27 @@ func (d *Data) wsHandle(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	a := Inbound{
-		Kind: ActReqState,
-		Id:   id,
+		Event: Event{Kind: EvStateRequest},
+		Id:    id,
 	}
 	d.In <- a
+
+	allowed := []EventType{EvBuzz, EvName, EvNameChange}
 
 	go func() {
 		defer cancel()
 		var a Inbound
 		for {
 			err := wsjson.Read(ctx, conn, &a)
-			if err != nil {
-				return
+			switch {
+			case err != nil:
+				fmt.Println("read error")
+				fmt.Println(err)
+				continue
+			case a.Event.Kind == EvRegister:
+				continue
+			case d.Client[id].Role != Admin && !slices.Contains(allowed, a.Event.Kind):
+				continue
 			}
 			a.Id = id
 			select {
@@ -350,56 +322,100 @@ func (d *Data) wsHandle(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (d *Data) gameSnap() *Game {
+
+	return &Game{}
+}
+
 func (d *Data) step(ev Event) (Event, bool) {
 	g := d.Game
 
 	switch ev.Kind {
+	case EvStart:
+		if g.State != Starting {
+			return ev, false
+		}
+
+		g.State = Intro
 	case EvGridReturn:
 		if g.State == GridSelect || g.State == Reveal || g.State == GridShow {
 			g.State = GridReturn
 		} else {
 			return ev, false
 		}
+
 	case EvGridSelect:
 		if g.State != GridReturn && g.State != GridShow {
 			return ev, false
 		}
+		g.LockedOut = make(map[string]struct{})
 		g.State = GridSelect
+
 	case EvGridShow:
 		if g.State != Intro {
 			return ev, false
 		}
 		g.State = GridShow
+
 	case EvCorrect:
 		if g.State != Buzzed {
 			return ev, false
 		}
+		g.Team[ev.Team].Score += ev.Amount
 		g.State = Reveal
+
 	case EvUnanswered:
 		if g.State != Unlock && g.State != GridSelect {
 			return ev, false
 		}
 		g.State = Reveal
+
 	case EvIncorrect:
 		if g.State != Buzzed {
 			return ev, false
 		}
+
+		if d.Config.Deduction {
+			g.Team[ev.Team].Score -= ev.Amount
+		}
 		g.State = Unlock
+
+	case EvUnlock:
+		if g.State != GridSelect {
+			return ev, false
+		}
+		g.State = Unlock
+
+	case EvBuzz:
+		if g.State != Unlock {
+			return ev, false
+		}
+		g.LockedOut[ev.Team] = struct{}{}
+		g.State = Buzzed
+	case EvPass:
+		if g.State != GridSelect && g.State != Unlock {
+			return ev, false
+		}
+		g.LockedOut[ev.Team] = struct{}{}
 	}
 
 	g.Seq++
 	ev.Seq = g.Seq
+	ev.Game = d.gameSnap()
 	d.Log = append(d.Log, ev)
 	return ev, true
 }
 
-// the megaswitch, the entire game lives here
+// backend routes event requests, most get passed to step but a few need custon behavior
 func (d *Data) backend() {
+	d.Log = append(d.Log, Event{Kind: EvInit, Seq: d.Game.Seq})
 	for i := range d.In {
 		o := Outbound{}
 
-		switch i.Kind {
-		case ActRegister:
+		ev := i.Event
+
+		switch ev.Kind {
+		case EvRegister:
 			_, ok := d.Client[i.Id]
 			if ok {
 				d.Client[i.Id].Role = i.Role
@@ -408,27 +424,16 @@ func (d *Data) backend() {
 			} else {
 				d.Client[i.Id] = &Client{Role: i.Role, Out: i.Out}
 			}
-		case ActReqState:
-			ev := Event{Kind: EvStateUpdate, Seq: d.Game.Seq}
+		case EvStateRequest:
+			ev.Seq = d.Game.Seq
+			o.Role = d.Client[i.Id].Role
+			o.Board = d.Cat
 			d.render(i.Id, o, &ev)
-		case ActGridReturn:
-			ev := Event{Kind: EvGridReturn}
+		default:
 			ev, ok := d.step(ev)
-			if !ok {
-				break
+			if ok {
+				d.send(o, ev)
 			}
-			d.send(o, ev)
-		case ActGridSelect:
-			if d.Client[i.Id].Role != Admin {
-				break
-			}
-			o = Outbound{Row: i.Row, Col: i.Col}
-			ev := Event{Kind: EvGridSelect, Row: i.Row, Col: i.Col}
-			ev, ok := d.step(ev)
-			if !ok {
-				break
-			}
-			d.send(o, ev)
 		}
 	}
 }

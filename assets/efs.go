@@ -5,11 +5,11 @@ import (
 	"io/fs"
 	"fmt"
 )
-//go:embed "html" "static"
+//go:embed "frontend/public" "static"
 var files embed.FS
 
 var (
-	HtmlFiles = sub(files, "html")
+	Frontend = sub(files, "frontend/public")
 	StaticFiles = sub(files, "static")
 )
 

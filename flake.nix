@@ -12,7 +12,10 @@
     in {
       devShells.${system}.default = pkgs.mkShell {
         packages = with pkgs; [
-          python315
+          nodejs_26
+          typescript
+          corepack_24
+
           go
           gopls
           delve
