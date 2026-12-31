@@ -2,19 +2,22 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 	"github.com/goccy/go-yaml"
+	"github.com/google/uuid"
 	"jeopardy/assets"
 	"net"
 	"net/http"
 	"os"
 	"slices"
-	"strings"
-	"path"
 )
 
+//TODO: custom type validation, custom question type events, admin authorization, fishing minigame
+
+// role types
 type Role string
 
 const (
@@ -36,6 +39,8 @@ const (
 type State string
 
 const (
+	Answered   State = "answered"
+	NoChange   State = ""
 	Buzzed     State = "buzzed"
 	Final      State = "final_jeopardy"
 	GridReturn State = "grid_return"
@@ -63,37 +68,65 @@ const (
 	EvGridShow     EventType = "ev_grid_show"
 	EvHideSecret   EventType = "ev_hide_secret"
 	EvIncorrect    EventType = "ev_incorrect"
-	EvInit         EventType = "ev_init"
-	EvName         EventType = "ev_name"
+	EvInit         EventType = "ev_init" //server intialization event
 	EvNameChange   EventType = "ev_name_change"
-	EvRegister     EventType = "ev_register"
+	EvRegister     EventType = "ev_register" //untracked server event for inital ws handshake
 	EvReset        EventType = "ev_reset"
 	EvShowImage    EventType = "ev_show_image"
 	EvShowSecret   EventType = "ev_show_secret"
 	EvStart        EventType = "ev_start"
-	EvStateRequest EventType = "ev_state_request"
+	EvStateRequest EventType = "ev_state_request" //untracked client event to get most recent gamestate
 	EvTeamAssign   EventType = "ev_team_assign"
 	EvTeamChange   EventType = "ev_team_change"
 	EvTeamCreate   EventType = "ev_team_create"
-	EvTeamName     EventType = "ev_team_name"
 	EvUnanswered   EventType = "ev_unanswered"
 	EvUndo         EventType = "ev_undo"
 	EvUnlock       EventType = "ev_unlock"
+	EvNextCat      EventType = "ev_next_cat"
+	EvIntroDone    EventType = "ev_intro_done"
 )
 
+var AllowedStates = map[EventType]Transition{
+		EvPass:       {From: []State{Unlock, Buzzed, GridSelect}, To: NoChange},
+		EvBuzz:       {From: []State{Unlock}, To: Buzzed},
+		EvCorrect:    {From: []State{Buzzed}, To: Answered},
+		EvEnd:        {From: []State{Final}, To: Over},
+		EvFinal:      {From: []State{GridReturn}, To: NoChange},
+		EvGridReturn: {From: []State{Unlock, GridSelect, Reveal}, To: GridReturn},
+		EvGridSelect: {From: []State{GridShow, GridReturn}, To: GridSelect},
+		EvGridShow:   {From: []State{Intro}, To: GridShow},
+		EvHideSecret: {From: []State{GridReturn}, To: NoChange},
+		EvIncorrect:  {From: []State{Buzzed}, To: GridSelect}, //check up on this
+		EvNameChange: {From: []State{Starting}, To: NoChange},
+		EvShowImage:  {From: []State{Reveal, GridSelect}, To: NoChange},
+		EvShowSecret: {From: []State{GridReturn}, To: NoChange},
+		EvStart:      {From: []State{Starting}, To: Intro},
+		EvTeamAssign: {From: []State{Starting}, To: NoChange},
+		EvTeamChange: {From: []State{Starting}, To: NoChange},
+		EvTeamCreate: {From: []State{Starting}, To: NoChange},
+		EvUnanswered: {From: []State{GridSelect, Unlock}, To: Answered},
+		EvUnlock:     {From: []State{GridSelect}, To: Unlock},
+	EvNextCat: {From: []State{Intro}, To:NoChange},
+}
+
+type Transition struct {
+	From []State
+	To State
+}
+
 type Event struct {
-	Seq      uint64    `json:"seq"`
-	Kind     EventType `json:"type"`
-	Game     *Game     `json:"game,omitempty"`
-	Target   uint64    `json:"target,omitempty"`
-	Col      int       `json:"col,omitempty"`
-	Row      int       `json:"row,omitempty"`
-	Client   string    `json:"client,omitempty"`
-	Amount   int       `json:"amount,omitempty"`
-	Team     string    `json:"team,omitempty"`
-	Question *Question `json:"question,omitempty"`
-	PlayerName string `json:"player_name,omitempty"`
-	TeamName string `json:"team_name,omitempty"`
+	Seq        uint64    `json:"seq"`
+	Kind       EventType `json:"type"`
+	Game       *Game     `json:"game,omitempty"`
+	Target     uint64    `json:"target,omitempty"`
+	Col        int       `json:"col,omitempty"`
+	Row        int       `json:"row,omitempty"`
+	Client     string    `json:"client,omitempty"`
+	Amount     int       `json:"amount,omitempty"`
+	Team       string    `json:"team,omitempty"`
+	Question   *Question `json:"question,omitempty"`
+	PlayerName string    `json:"player_name,omitempty"`
+	TeamName   string    `json:"team_name,omitempty"`
 }
 
 // outbound json package
@@ -107,8 +140,8 @@ type Outbound struct {
 
 // inbound json package
 type Inbound struct {
-	Id    string
-	Event Event `json:"kind"`
+	Id    string `json:"uuid"`
+	Event Event  `json:"kind"`
 	Role  Role
 	Out   chan Outbound
 }
@@ -137,6 +170,7 @@ type Game struct {
 	Buzzer    bool                `json:"buzzer"`
 	Team      map[string]*Team    `json:"team"`
 	Secret    bool                `json:"show_secret"`
+	Players   map[string]string   `json:"players"`
 }
 
 type Team struct {
@@ -147,9 +181,7 @@ type Team struct {
 
 type Client struct {
 	Out  chan Outbound
-	Name string
 	Role Role
-	Team string
 }
 
 type Cat struct {
@@ -173,24 +205,45 @@ type Image struct {
 }
 
 func frontend(w http.ResponseWriter, r *http.Request) {
-	fe := http.FileServer(http.FS(assets.Frontend))
-	c := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
-	
-	if c == "" {
-		c = "index.html"
+	allowed := []string{string(Display), string(Admin), string(Player)}
+	role := r.PathValue("role")
+
+	if !slices.Contains(allowed, role) {
+		http.Error(w, "page not found", http.StatusNotFound)
+		return
 	}
-	_, err := assets.Frontend.Open(c)
+	c := "/" + role
+
+	_, err := r.Cookie("client_id")
+	if err != nil {
+		if errors.Is(err, http.ErrNoCookie) {
+			id := uuid.NewString()
+			http.SetCookie(w, &http.Cookie{
+				Name:     "client_id",
+				Value:    id,
+				Path:     c,
+				MaxAge:   60 * 60 * 24 * 365,
+				HttpOnly: false,
+				SameSite: http.SameSiteLaxMode,
+			})
+		} else {
+			http.Error(w, "Bad request", http.StatusBadRequest)
+			return
+		}
+	}
+
+	fe := http.FileServer(http.FS(assets.Frontend))
+	_, err = assets.Frontend.Open(role)
 	switch {
 	case os.IsNotExist(err):
 		r.URL.Path = "/"
 		fe.ServeHTTP(w, r)
 	case err == nil:
-		fe.ServeHTTP(w,r)
+		fe.ServeHTTP(w, r)
 	default:
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-	}	
+	}
 }
-
 
 // initializes the data struct
 func newData() *Data {
@@ -226,16 +279,6 @@ func (d *Data) send(o Outbound, ev Event) {
 // websocket handler, it makes sure the client connecting has a uuid, assigns the client an outbound channel, then concurrently reads from and writes to the websocket
 func (d *Data) wsHandle(w http.ResponseWriter, r *http.Request) {
 	fmt.Println("websocket connection attempted")
-	q := r.URL.Query()
-
-	var id string
-	if q.Has("tab_id") {
-		id = q.Get("tab_id")
-	} else {
-		fmt.Println("no uuid")
-		http.Error(w, "no uuid", http.StatusBadRequest)
-		return
-	}
 
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
@@ -244,51 +287,52 @@ func (d *Data) wsHandle(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "fuck outta here")
 
-	out := make(chan Outbound, 16)
-
-	switch {
-	case q.Has("role"):
-		a := Inbound{
-			Event: Event{Kind: EvRegister},
-			Id:    id,
-			Out:   out,
-		}
-		switch q.Get("role") {
-		case "admin":
-			a.Role = Admin
-		case "display":
-			a.Role = Display
-		case "player":
-			a.Role = Player
-		default:
-			fmt.Println("malformed role")
-			err := conn.Close(websocket.StatusPolicyViolation, "malformed role")
-			close(out)
-			if err != nil {
-				fmt.Println(err)
-				return
-			}
-		}
-
-		d.In <- a
-	default:
-		fmt.Println("no role")
-		err := conn.Close(websocket.StatusPolicyViolation, "no role")
-		if err != nil {
-			fmt.Println(err)
-		}
+	cookie, err := r.Cookie("client_id")
+	if err != nil {
+		fmt.Println("client cookie error")
+		fmt.Println(err)
 		return
 	}
+
+	id := cookie.Value
+
+	out := make(chan Outbound, 16)
+	a := Inbound{
+		Event: Event{Kind: EvRegister},
+		Id:    id,
+		Out:   out,
+	}
+
+	role := r.PathValue("role")
+
+	switch role {
+	case "admin":
+		a.Role = Admin
+	case "display":
+		a.Role = Display
+	case "":
+		a.Role = Player
+	default:
+		fmt.Println("malformed role")
+		err := conn.Close(websocket.StatusPolicyViolation, "malformed role")
+		close(out)
+		if err != nil {
+			fmt.Println(err)
+			return
+		}
+	}
+
+	d.In <- a
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	a := Inbound{
+	a = Inbound{
 		Event: Event{Kind: EvStateRequest},
 		Id:    id,
 	}
 	d.In <- a
 
-	allowed := []EventType{EvBuzz, EvName, EvNameChange}
+	allowed := []EventType{EvBuzz, EvNameChange, EvPass}
 
 	go func() {
 		defer cancel()
@@ -341,12 +385,20 @@ func (d *Data) step(ev Event) (Event, bool) {
 	g := d.Game
 
 	switch ev.Kind {
+	case EvNameChange:
+
+	case EvTeamCreate:
+
+	case EvTeamAssign:
+
+	case EvTeamChange:
+
 	case EvStart:
 		if g.State != Starting {
 			return ev, false
 		}
-
 		g.State = Intro
+
 	case EvGridReturn:
 		if g.State == GridSelect || g.State == Reveal || g.State == GridShow {
 			g.State = GridReturn
@@ -398,16 +450,19 @@ func (d *Data) step(ev Event) (Event, bool) {
 		g.State = Unlock
 
 	case EvBuzz:
-		if g.State != Unlock {
+		_, ok := g.LockedOut[ev.Team]
+		if g.State != Unlock || ok {
 			return ev, false
 		}
 		g.LockedOut[ev.Team] = struct{}{}
 		g.State = Buzzed
+
 	case EvPass:
 		if g.State != GridSelect && g.State != Unlock {
 			return ev, false
 		}
 		g.LockedOut[ev.Team] = struct{}{}
+
 	}
 
 	g.Seq++
@@ -465,9 +520,12 @@ func main() {
 	mux := http.NewServeMux()
 
 	mux.Handle("GET /static/", http.StripPrefix("/static", fs))
-	mux.HandleFunc("GET /ws", d.wsHandle)
+	mux.HandleFunc("/{role}/ws", d.wsHandle)
 
-	mux.HandleFunc("/", frontend)	
+	mux.HandleFunc("/{$}", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/player", http.StatusFound)
+	})
+	mux.HandleFunc("/{role}", frontend)
 
 	srv := &http.Server{Handler: mux}
 
