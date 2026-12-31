@@ -87,31 +87,31 @@ const (
 )
 
 var AllowedStates = map[EventType]Transition{
-		EvPass:       {From: []State{Unlock, Buzzed, GridSelect}, To: NoChange},
-		EvBuzz:       {From: []State{Unlock}, To: Buzzed},
-		EvCorrect:    {From: []State{Buzzed}, To: Answered},
-		EvEnd:        {From: []State{Final}, To: Over},
-		EvFinal:      {From: []State{GridReturn}, To: NoChange},
-		EvGridReturn: {From: []State{Unlock, GridSelect, Reveal}, To: GridReturn},
-		EvGridSelect: {From: []State{GridShow, GridReturn}, To: GridSelect},
-		EvGridShow:   {From: []State{Intro}, To: GridShow},
-		EvHideSecret: {From: []State{GridReturn}, To: NoChange},
-		EvIncorrect:  {From: []State{Buzzed}, To: GridSelect}, //check up on this
-		EvNameChange: {From: []State{Starting}, To: NoChange},
-		EvShowImage:  {From: []State{Reveal, GridSelect}, To: NoChange},
-		EvShowSecret: {From: []State{GridReturn}, To: NoChange},
-		EvStart:      {From: []State{Starting}, To: Intro},
-		EvTeamAssign: {From: []State{Starting}, To: NoChange},
-		EvTeamChange: {From: []State{Starting}, To: NoChange},
-		EvTeamCreate: {From: []State{Starting}, To: NoChange},
-		EvUnanswered: {From: []State{GridSelect, Unlock}, To: Answered},
-		EvUnlock:     {From: []State{GridSelect}, To: Unlock},
-	EvNextCat: {From: []State{Intro}, To:NoChange},
+	EvPass:       {From: []State{Unlock, Buzzed, GridSelect}, To: NoChange},
+	EvBuzz:       {From: []State{Unlock}, To: Buzzed},
+	EvCorrect:    {From: []State{Buzzed}, To: Answered},
+	EvEnd:        {From: []State{Final}, To: Over},
+	EvFinal:      {From: []State{GridReturn}, To: NoChange},
+	EvGridReturn: {From: []State{Unlock, GridSelect, Reveal}, To: GridReturn},
+	EvGridSelect: {From: []State{GridShow, GridReturn}, To: GridSelect},
+	EvGridShow:   {From: []State{Intro}, To: GridShow},
+	EvHideSecret: {From: []State{GridReturn}, To: NoChange},
+	EvIncorrect:  {From: []State{Buzzed}, To: GridSelect}, //check up on this
+	EvNameChange: {From: []State{Starting}, To: NoChange},
+	EvShowImage:  {From: []State{Reveal, GridSelect}, To: NoChange},
+	EvShowSecret: {From: []State{GridReturn}, To: NoChange},
+	EvStart:      {From: []State{Starting}, To: Intro},
+	EvTeamAssign: {From: []State{Starting}, To: NoChange},
+	EvTeamChange: {From: []State{Starting}, To: NoChange},
+	EvTeamCreate: {From: []State{Starting}, To: NoChange},
+	EvUnanswered: {From: []State{GridSelect, Unlock}, To: Answered},
+	EvUnlock:     {From: []State{GridSelect}, To: Unlock},
+	EvNextCat:    {From: []State{Intro}, To: NoChange},
 }
 
 type Transition struct {
 	From []State
-	To State
+	To   State
 }
 
 type Event struct {
@@ -121,7 +121,7 @@ type Event struct {
 	Target     uint64    `json:"target,omitempty"`
 	Col        int       `json:"col,omitempty"`
 	Row        int       `json:"row,omitempty"`
-	Client     string    `json:"client,omitempty"`
+	Id     string    `json:"client,omitempty"`
 	Amount     int       `json:"amount,omitempty"`
 	Team       string    `json:"team,omitempty"`
 	Question   *Question `json:"question,omitempty"`
@@ -165,12 +165,18 @@ type Config struct {
 type Game struct {
 	Seq       uint64              `json:"seq"`
 	Answered  [][]bool            `json:"answered"`
-	LockedOut map[string]struct{} `json:"locked_out"`
+	LockedOut map[string]struct{} `json:"locked_out,omitempty"`
 	State     State               `json:"state"`
 	Buzzer    bool                `json:"buzzer"`
-	Team      map[string]*Team    `json:"team"`
+	Team      map[string]*Team    `json:"team,omitempty"`
 	Secret    bool                `json:"show_secret"`
-	Players   map[string]string   `json:"players"`
+	Players   map[string]string   `json:"players,omitemlty"`
+	BuzzCount map[string]*BuzzCount `json:"buzz_count,omitempty"`
+}
+
+type BuzzCount struct {
+	Allowed   int `json:"allowed"`
+	Unallowed int `json:"unallowed"`
 }
 
 type Team struct {
@@ -384,6 +390,13 @@ func (d *Data) gameSnap() *Game {
 func (d *Data) step(ev Event) (Event, bool) {
 	g := d.Game
 
+	if !slices.Contains(AllowedStates[ev.Kind].From, g.State) {
+		if ev.Kind == EvBuzz {
+			g.BuzzCount[ev.Id].Unallowed += 1
+		}
+		return ev, false
+	}
+
 	switch ev.Kind {
 	case EvNameChange:
 
@@ -393,78 +406,29 @@ func (d *Data) step(ev Event) (Event, bool) {
 
 	case EvTeamChange:
 
-	case EvStart:
-		if g.State != Starting {
-			return ev, false
-		}
-		g.State = Intro
-
-	case EvGridReturn:
-		if g.State == GridSelect || g.State == Reveal || g.State == GridShow {
-			g.State = GridReturn
-		} else {
-			return ev, false
-		}
-
-	case EvGridSelect:
-		if g.State != GridReturn && g.State != GridShow {
-			return ev, false
-		}
-		g.LockedOut = make(map[string]struct{})
-		g.State = GridSelect
-
-	case EvGridShow:
-		if g.State != Intro {
-			return ev, false
-		}
-		g.State = GridShow
-
 	case EvCorrect:
-		if g.State != Buzzed {
-			return ev, false
-		}
 		g.Answered[ev.Col][ev.Row] = true
 		g.Team[ev.Team].Score += ev.Amount
-		g.State = Reveal
-
 	case EvUnanswered:
-		if g.State != Unlock && g.State != GridSelect {
-			return ev, false
-		}
 		g.Answered[ev.Col][ev.Row] = true
-		g.State = Reveal
 	case EvIncorrect:
-		if g.State != Buzzed {
-			return ev, false
-		}
-
 		if d.Config.Deduction {
 			g.Team[ev.Team].Score -= ev.Amount
 		}
-		g.State = Unlock
-
-	case EvUnlock:
-		if g.State != GridSelect {
-			return ev, false
-		}
-		g.State = Unlock
-
+		g.LockedOut = make(map[string]struct{})
 	case EvBuzz:
 		_, ok := g.LockedOut[ev.Team]
-		if g.State != Unlock || ok {
+		if ok {
+			g.BuzzCount[ev.Id].Unallowed += 1
 			return ev, false
 		}
+		g.BuzzCount[ev.Id].Allowed += 1
 		g.LockedOut[ev.Team] = struct{}{}
-		g.State = Buzzed
-
 	case EvPass:
-		if g.State != GridSelect && g.State != Unlock {
-			return ev, false
-		}
 		g.LockedOut[ev.Team] = struct{}{}
-
 	}
 
+	g.State = AllowedStates[ev.Kind].To
 	g.Seq++
 	ev.Seq = g.Seq
 	ev.Game = d.gameSnap()
