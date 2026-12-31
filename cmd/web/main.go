@@ -58,7 +58,6 @@ const (
 type EventType string
 
 const (
-	EvPass         EventType = "ev_pass"
 	EvBuzz         EventType = "ev_buzz"
 	EvCorrect      EventType = "ev_correct"
 	EvEnd          EventType = "ev_end"
@@ -69,7 +68,10 @@ const (
 	EvHideSecret   EventType = "ev_hide_secret"
 	EvIncorrect    EventType = "ev_incorrect"
 	EvInit         EventType = "ev_init" //server intialization event
+	EvIntroDone    EventType = "ev_intro_done"
 	EvNameChange   EventType = "ev_name_change"
+	EvNextCat      EventType = "ev_next_cat"
+	EvPass         EventType = "ev_pass"
 	EvRegister     EventType = "ev_register" //untracked server event for inital ws handshake
 	EvReset        EventType = "ev_reset"
 	EvShowImage    EventType = "ev_show_image"
@@ -82,12 +84,9 @@ const (
 	EvUnanswered   EventType = "ev_unanswered"
 	EvUndo         EventType = "ev_undo"
 	EvUnlock       EventType = "ev_unlock"
-	EvNextCat      EventType = "ev_next_cat"
-	EvIntroDone    EventType = "ev_intro_done"
 )
 
 var AllowedStates = map[EventType]Transition{
-	EvPass:       {From: []State{Unlock, Buzzed, GridSelect}, To: NoChange},
 	EvBuzz:       {From: []State{Unlock}, To: Buzzed},
 	EvCorrect:    {From: []State{Buzzed}, To: Answered},
 	EvEnd:        {From: []State{Final}, To: Over},
@@ -96,8 +95,10 @@ var AllowedStates = map[EventType]Transition{
 	EvGridSelect: {From: []State{GridShow, GridReturn}, To: GridSelect},
 	EvGridShow:   {From: []State{Intro}, To: GridShow},
 	EvHideSecret: {From: []State{GridReturn}, To: NoChange},
-	EvIncorrect:  {From: []State{Buzzed}, To: GridSelect}, //check up on this
+	EvIncorrect:  {From: []State{Buzzed}, To: Reveal}, //check up on this
 	EvNameChange: {From: []State{Starting}, To: NoChange},
+	EvNextCat:    {From: []State{Intro}, To: NoChange},
+	EvPass:       {From: []State{Unlock, Buzzed, GridSelect}, To: NoChange},
 	EvShowImage:  {From: []State{Reveal, GridSelect}, To: NoChange},
 	EvShowSecret: {From: []State{GridReturn}, To: NoChange},
 	EvStart:      {From: []State{Starting}, To: Intro},
@@ -105,8 +106,8 @@ var AllowedStates = map[EventType]Transition{
 	EvTeamChange: {From: []State{Starting}, To: NoChange},
 	EvTeamCreate: {From: []State{Starting}, To: NoChange},
 	EvUnanswered: {From: []State{GridSelect, Unlock}, To: Answered},
+	EvUndok:      {From: []State{}, To: NoChange},
 	EvUnlock:     {From: []State{GridSelect}, To: Unlock},
-	EvNextCat:    {From: []State{Intro}, To: NoChange},
 }
 
 type Transition struct {
@@ -121,12 +122,14 @@ type Event struct {
 	Target     uint64    `json:"target,omitempty"`
 	Col        int       `json:"col,omitempty"`
 	Row        int       `json:"row,omitempty"`
-	Id     string    `json:"client,omitempty"`
+	Id         string    `json:"client,omitempty"`
 	Amount     int       `json:"amount,omitempty"`
 	Team       string    `json:"team,omitempty"`
 	Question   *Question `json:"question,omitempty"`
 	PlayerName string    `json:"player_name,omitempty"`
+	PlayerID   string    `json:"player_id,omitempty"`
 	TeamName   string    `json:"team_name,omitempty"`
+	TeamId     string    `json:"team_id,omitempty"`
 }
 
 // outbound json package
@@ -163,14 +166,14 @@ type Config struct {
 
 // game stuff, gets reset by the reset function, I can't think of a better way to store teams
 type Game struct {
-	Seq       uint64              `json:"seq"`
-	Answered  [][]bool            `json:"answered"`
-	LockedOut map[string]struct{} `json:"locked_out,omitempty"`
-	State     State               `json:"state"`
-	Buzzer    bool                `json:"buzzer"`
-	Team      map[string]*Team    `json:"team,omitempty"`
-	Secret    bool                `json:"show_secret"`
-	Players   map[string]string   `json:"players,omitemlty"`
+	Seq       uint64                `json:"seq"`
+	Answered  [][]bool              `json:"answered"`
+	LockedOut map[string]struct{}   `json:"locked_out,omitempty"`
+	State     State                 `json:"state"`
+	Buzzer    bool                  `json:"buzzer"`
+	Team      map[string]*Team      `json:"team,omitempty"`
+	Secret    bool                  `json:"show_secret"`
+	Players   map[string]string     `json:"players,omitempty"`
 	BuzzCount map[string]*BuzzCount `json:"buzz_count,omitempty"`
 }
 
@@ -251,17 +254,23 @@ func frontend(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func newGame() *Game {
+	return &Game{
+		Team:      make(map[string]*Team),
+		LockedOut: make(map[string]struct{}),
+		Players:   make(map[string]string),
+		BuzzCount: make(map[string]*BuzzCount),
+		State:     Starting,
+	}
+}
+
 // initializes the data struct
 func newData() *Data {
-	d := &Data{
+	return &Data{
 		Client: make(map[string]*Client),
 		In:     make(chan Inbound, 64),
-		Game: &Game{
-			Team:  make(map[string]*Team),
-			State: Starting,
-		},
+		Game:   newGame(),
 	}
-	return d
 }
 
 func (d *Data) render(id string, o Outbound, ev *Event) {
@@ -276,8 +285,7 @@ func (d *Data) render(id string, o Outbound, ev *Event) {
 
 // sends to all clients, seperate funcsto leave the oppurtunity for single client rendering
 func (d *Data) send(o Outbound, ev Event) {
-	for id, c := range d.Client {
-		o.Role = c.Role
+	for id := range d.Client {
 		d.render(id, o, &ev)
 	}
 }
@@ -390,32 +398,13 @@ func (d *Data) gameSnap() *Game {
 func (d *Data) step(ev Event) (Event, bool) {
 	g := d.Game
 
-	if !slices.Contains(AllowedStates[ev.Kind].From, g.State) {
+	if !slices.Contains(AllowedStates[ev.Kind].From, g.State) || len(AllowedStates[ev.Kind].From) == 0 {
 		if ev.Kind == EvBuzz {
 			g.BuzzCount[ev.Id].Unallowed += 1
 		}
 		return ev, false
 	}
-
 	switch ev.Kind {
-	case EvNameChange:
-
-	case EvTeamCreate:
-
-	case EvTeamAssign:
-
-	case EvTeamChange:
-
-	case EvCorrect:
-		g.Answered[ev.Col][ev.Row] = true
-		g.Team[ev.Team].Score += ev.Amount
-	case EvUnanswered:
-		g.Answered[ev.Col][ev.Row] = true
-	case EvIncorrect:
-		if d.Config.Deduction {
-			g.Team[ev.Team].Score -= ev.Amount
-		}
-		g.LockedOut = make(map[string]struct{})
 	case EvBuzz:
 		_, ok := g.LockedOut[ev.Team]
 		if ok {
@@ -424,8 +413,40 @@ func (d *Data) step(ev Event) (Event, bool) {
 		}
 		g.BuzzCount[ev.Id].Allowed += 1
 		g.LockedOut[ev.Team] = struct{}{}
+	case EvCorrect:
+		g.Answered[ev.Col][ev.Row] = true
+		g.Team[ev.Team].Score += ev.Amount
+	case EvGridReturn:
+		g.LockedOut = make(map[string]struct{})
+	case EvHideSecret:
+		g.Secret = false
+	case EvIncorrect:
+		if d.Config.Deduction {
+			g.Team[ev.Team].Score -= ev.Amount
+		}
+	case EvNameChange:
+		g.Players[ev.Id] = ev.PlayerName
+	case EvNextCat:
+
 	case EvPass:
 		g.LockedOut[ev.Team] = struct{}{}
+	case EvReset:
+		d.Game = newGame()
+		g = d.Game
+	case EvShowSecret:
+		g.Secret = true
+	case EvTeamAssign:
+		g.Team[ev.TeamId].Member = append(g.Team[ev.TeamId].Member, ev.PlayerID)
+	case EvTeamChange:
+		g.Team[ev.TeamId].Name = ev.TeamName
+	case EvTeamCreate:
+		id := uuid.NewString()
+		g.Team[id] = &Team{Name: ev.TeamName}
+	case EvUnanswered:
+		g.Answered[ev.Col][ev.Row] = true
+	case EvUndo:
+		d.Game = d.Log[len(d.Log)-2].Game
+		g = d.Game
 	}
 
 	g.State = AllowedStates[ev.Kind].To
@@ -456,9 +477,45 @@ func (d *Data) backend() {
 			}
 		case EvStateRequest:
 			ev.Seq = d.Game.Seq
-			o.Role = d.Client[i.Id].Role
 			o.Board = d.Cat
+			ev.Game = d.Game
 			d.render(i.Id, o, &ev)
+		case EvNameChange:
+			ev, ok := d.step(ev)
+			if ok {
+				for i, c := range d.Client {
+					if c.Role == Display || c.Role == Admin {
+						d.render(i, o, &ev)
+					}
+				}
+			}
+		case EvTeamCreate:
+			ev, ok := d.step(ev)
+			if ok {
+				for i, c := range d.Client {
+					if c.Role == Admin {
+						d.render(i, o, &ev)
+					}
+				}
+			}
+		case EvTeamAssign:
+			ev, ok := d.step(ev)
+			if ok {
+				for i, c := range d.Client {
+					if c.Role == Admin {
+						d.render(i, o, &ev)
+					}
+				}
+			}
+		case EvTeamChange:
+			ev, ok := d.step(ev)
+			if ok {
+				for i, c := range d.Client {
+					if c.Role == Admin {
+						d.render(i, o, &ev)
+					}
+				}
+			}
 		default:
 			ev, ok := d.step(ev)
 			if ok {
