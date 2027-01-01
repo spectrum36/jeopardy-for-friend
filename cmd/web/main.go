@@ -75,6 +75,7 @@ const (
 	EvRegister     EventType = "ev_register" //untracked server event for inital ws handshake
 	EvReset        EventType = "ev_reset"
 	EvShowImage    EventType = "ev_show_image"
+	EvShowAnswer   EventType = "show_answer"
 	EvShowSecret   EventType = "ev_show_secret"
 	EvStart        EventType = "ev_start"
 	EvStateRequest EventType = "ev_state_request" //untracked client event to get most recent gamestate
@@ -99,6 +100,7 @@ var AllowedStates = map[EventType]Transition{
 	EvNameChange: {From: []State{Starting}, To: NoChange},
 	EvNextCat:    {From: []State{Intro}, To: NoChange},
 	EvPass:       {From: []State{Unlock, Buzzed, GridSelect}, To: NoChange},
+	EvShowAnswer: {From: []State{Answered}, To: Reveal},
 	EvShowImage:  {From: []State{Reveal, GridSelect}, To: NoChange},
 	EvShowSecret: {From: []State{GridReturn}, To: NoChange},
 	EvStart:      {From: []State{Starting}, To: Intro},
@@ -338,14 +340,18 @@ func (d *Data) wsHandle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	role := r.PathValue("role")
+	var rl Role
 
 	switch role {
 	case "admin":
 		a.Role = Admin
+		rl = Admin
 	case "display":
 		a.Role = Display
-	case "Player":
+		rl = Display	
+	case "player":
 		a.Role = Player
+		rl = Player
 	default:
 		fmt.Println("malformed role")
 		err := conn.Close(websocket.StatusPolicyViolation, "malformed role")
@@ -354,6 +360,7 @@ func (d *Data) wsHandle(w http.ResponseWriter, r *http.Request) {
 			fmt.Println(err)
 			return
 		}
+		return
 	}
 
 	d.In <- a
@@ -380,7 +387,7 @@ func (d *Data) wsHandle(w http.ResponseWriter, r *http.Request) {
 				continue
 			case a.Event.Kind == EvRegister:
 				continue
-			case d.Client[id].Role != Admin && !slices.Contains(allowed, a.Event.Kind):
+			case rl != Admin && !slices.Contains(allowed, a.Event.Kind):
 				continue
 			}
 			a.Id = id
@@ -418,9 +425,9 @@ func (d *Data) gameSnap() *Game {
 
 	if d.Game.Answered != nil {
 		g.Answered = make([][]bool, len(d.Game.Answered))
-		for i := range(d.Game.Answered) {
+		for i := range d.Game.Answered  {
 			g.Answered[i] = make([]bool, len(d.Game.Answered[i]))
-			copy(d.Game.Answered[i], g.Answered[i])
+			copy(g.Answered[i], d.Game.Answered[i])
 		}
 	}
 
@@ -434,7 +441,7 @@ func (d *Data) gameSnap() *Game {
 			
 			if v.Member != nil {
 				g.Team[k].Member = make([]string, len(v.Member))
-				copy(v.Member, g.Team[k].Member)
+				copy(g.Team[k].Member, v.Member)
 			}
 		}
 
@@ -463,12 +470,12 @@ func (d *Data) gameSnap() *Game {
 	return g
 }
 
-func (d *Data) step(ev Event) (Event, bool) {
+func (d *Data) step(ev Event, a Inbound) (Event, bool) {
 	g := d.Game
 
 	if !slices.Contains(AllowedStates[ev.Kind].From, g.State) || len(AllowedStates[ev.Kind].From) == 0 {
 		if ev.Kind == EvBuzz {
-			g.Player[ev.PlayerId].BuzzCount.Unallowed += 1
+			g.Player[a.Id].BuzzCount.Unallowed += 1
 		}
 		return ev, false
 	}
@@ -476,10 +483,10 @@ func (d *Data) step(ev Event) (Event, bool) {
 	case EvBuzz:
 		_, ok := g.LockedOut[ev.TeamId]
 		if ok {
-			g.Player[ev.PlayerId].BuzzCount.Unallowed += 1
+			g.Player[a.Id].BuzzCount.Unallowed += 1
 			return ev, false
 		}
-		g.Player[ev.PlayerId].BuzzCount.Allowed += 1
+		g.Player[a.Id].BuzzCount.Allowed += 1
 
 		g.LockedOut[ev.TeamId] = struct{}{}
 	case EvCorrect:
@@ -496,11 +503,11 @@ func (d *Data) step(ev Event) (Event, bool) {
 			g.Team[ev.TeamId].Score -= ev.Amount
 		}
 	case EvNameChange:
-		_, ok := g.Player[ev.PlayerId]
+		_, ok := g.Player[a.Id]
 		if ok {
-			g.Player[ev.PlayerId].Name = ev.PlayerName 
+			g.Player[a.Id].Name = ev.PlayerName 
 		} else {
-			g.Player[ev.PlayerId] = &User{Name: ev.PlayerName, BuzzCount: &BuzzCount{}}
+			g.Player[a.Id] = &User{Name: ev.PlayerName, BuzzCount: &BuzzCount{}}
 		}
 
 	case EvNextCat:
@@ -534,7 +541,10 @@ func (d *Data) step(ev Event) (Event, bool) {
 
 	}
 
-	g.State = AllowedStates[ev.Kind].To
+	s := AllowedStates[ev.Kind].To
+	if s != NoChange {
+		g.State = s
+	}
 	d.Seq++
 	ev.Seq = d.Seq
 	ev.Game = d.gameSnap()
@@ -544,39 +554,39 @@ func (d *Data) step(ev Event) (Event, bool) {
 
 // backend routes event requests, most jusr get passed to step and send, but a few need custon behavior
 func (d *Data) backend() {
-	d.Log = append(d.Log, Event{Kind: EvInit, Seq: d.Seq})
-	for i := range d.In {
+	d.Log = append(d.Log, Event{Kind: EvInit, Seq: d.Seq, Game: d.gameSnap()})
+	for a := range d.In {
 		o := Outbound{}
 
-		ev := i.Event
+		ev := a.Event
 
 		switch ev.Kind {
 		case EvRegister:
-			_, ok := d.Client[i.Id]
+			_, ok := d.Client[a.Id]
 			if ok {
-				d.Client[i.Id].Role = i.Role
-				close(d.Client[i.Id].Out)
-				d.Client[i.Id].Out = i.Out
+				d.Client[a.Id].Role = a.Role
+				close(d.Client[a.Id].Out)
+				d.Client[a.Id].Out = a.Out
 			} else {
-				d.Client[i.Id] = &Client{Role: i.Role, Out: i.Out}
+				d.Client[a.Id] = &Client{Role: a.Role, Out: a.Out}
 			}
 		case EvStateRequest:
 			ev.Seq = d.Seq
 			o.Board = d.Cat
 			ev.Game = d.Game
-			d.render(i.Id, o, &ev)
+			d.render(a.Id, o, &ev)
 		case EvNameChange:
-			ev, ok := d.step(ev)
+			ev, ok := d.step(ev, a)
 			if ok {
 				for i, c := range d.Client {
 					if c.Role == Display || c.Role == Admin {
 						d.render(i, o, &ev)
 					}
 				}
-				d.render(i.Id, o, &ev)
+				d.render(a.Id, o, &ev)
 			}
 		case EvTeamCreate:
-			ev, ok := d.step(ev)
+			ev, ok := d.step(ev, a)
 			if ok {
 				for i, c := range d.Client {
 					if c.Role == Admin {
@@ -585,7 +595,7 @@ func (d *Data) backend() {
 				}
 			}
 		case EvTeamAssign:
-			ev, ok := d.step(ev)
+			ev, ok := d.step(ev, a)
 			if ok {
 				for i, c := range d.Client {
 					if c.Role == Admin {
@@ -594,7 +604,7 @@ func (d *Data) backend() {
 				}
 			}
 		case EvTeamChange:
-			ev, ok := d.step(ev)
+			ev, ok := d.step(ev, a)
 			if ok {
 				for i, c := range d.Client {
 					if c.Role == Admin {
@@ -603,7 +613,7 @@ func (d *Data) backend() {
 				}
 			}
 		default:
-			ev, ok := d.step(ev)
+			ev, ok := d.step(ev, a)
 			if ok {
 				d.send(o, ev)
 			}
@@ -626,7 +636,7 @@ func main() {
 
 	mux := http.NewServeMux()
 
-	mux.Handle("GET /static/", http.StripPrefix("/static", fs))
+	mux.Handle("GET /static/{dir}/", http.StripPrefix("/static", fs))
 	mux.HandleFunc("/{role}/ws", d.wsHandle)
 
 	mux.HandleFunc("/{$}", func(w http.ResponseWriter, r *http.Request) {
