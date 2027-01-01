@@ -1,3 +1,8 @@
+---
+config:
+  buzzer: "placeholder buzzer file"
+  deductions: false
+
 jeopardy:
   - name: "World Capitals"
     questions:
@@ -106,4 +111,3 @@ jeopardy:
       - amount: 500
         question: "This is the smallest prime number."
         answer: "Two"
-

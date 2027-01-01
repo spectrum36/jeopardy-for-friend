@@ -90,7 +90,7 @@ var AllowedStates = map[EventType]Transition{
 	EvBuzz:       {From: []State{Unlock}, To: Buzzed},
 	EvCorrect:    {From: []State{Buzzed}, To: Answered},
 	EvEnd:        {From: []State{Final}, To: Over},
-	EvFinal:      {From: []State{GridReturn}, To: NoChange},
+	EvFinal:      {From: []State{GridReturn}, To: Final},
 	EvGridReturn: {From: []State{Unlock, GridSelect, Reveal}, To: GridReturn},
 	EvGridSelect: {From: []State{GridShow, GridReturn}, To: GridSelect},
 	EvGridShow:   {From: []State{Intro}, To: GridShow},
@@ -106,7 +106,7 @@ var AllowedStates = map[EventType]Transition{
 	EvTeamChange: {From: []State{Starting}, To: NoChange},
 	EvTeamCreate: {From: []State{Starting}, To: NoChange},
 	EvUnanswered: {From: []State{GridSelect, Unlock}, To: Answered},
-	EvUndok:      {From: []State{}, To: NoChange},
+	EvUndo:      {From: []State{}, To: NoChange},
 	EvUnlock:     {From: []State{GridSelect}, To: Unlock},
 }
 
@@ -116,25 +116,21 @@ type Transition struct {
 }
 
 type Event struct {
-	Seq        uint64    `json:"seq"`
+	Seq        uint32    `json:"seq"`
 	Kind       EventType `json:"type"`
 	Game       *Game     `json:"game,omitempty"`
-	Target     uint64    `json:"target,omitempty"`
+	Target     uint32    `json:"target,omitempty"`
 	Col        int       `json:"col,omitempty"`
 	Row        int       `json:"row,omitempty"`
-	Id         string    `json:"client,omitempty"`
 	Amount     int       `json:"amount,omitempty"`
-	Team       string    `json:"team,omitempty"`
-	Question   *Question `json:"question,omitempty"`
 	PlayerName string    `json:"player_name,omitempty"`
-	PlayerID   string    `json:"player_id,omitempty"`
+	PlayerId   string    `json:"player_id,omitempty"`
 	TeamName   string    `json:"team_name,omitempty"`
 	TeamId     string    `json:"team_id,omitempty"`
 }
 
 // outbound json package
 type Outbound struct {
-	Seq    uint64            `json:"seq"`
 	Event  *Event            `json:"event,omitempty"`
 	Role   Role              `json:"role"`
 	Assets map[string]string `json:"assets,omitempty"`
@@ -151,6 +147,7 @@ type Inbound struct {
 
 // the megastruct, this holds all of the program data
 type Data struct {
+	Seq    uint32
 	Config `yaml:"config"`
 	Cat    []Cat `yaml:"jeopardy"`
 	Client map[string]*Client
@@ -166,15 +163,19 @@ type Config struct {
 
 // game stuff, gets reset by the reset function, I can't think of a better way to store teams
 type Game struct {
-	Seq       uint64                `json:"seq"`
 	Answered  [][]bool              `json:"answered"`
 	LockedOut map[string]struct{}   `json:"locked_out,omitempty"`
 	State     State                 `json:"state"`
-	Buzzer    bool                  `json:"buzzer"`
 	Team      map[string]*Team      `json:"team,omitempty"`
 	Secret    bool                  `json:"show_secret"`
-	Players   map[string]string     `json:"players,omitempty"`
-	BuzzCount map[string]*BuzzCount `json:"buzz_count,omitempty"`
+	Player   map[string]*User     `json:"players,omitempty"`
+}
+
+//game information abour the client, meant to be reset
+type User struct {
+	Name string `json:"name"`
+	Team string `json:"team"`
+	BuzzCount *BuzzCount `json:"buzz_count"`
 }
 
 type BuzzCount struct {
@@ -185,9 +186,10 @@ type BuzzCount struct {
 type Team struct {
 	Name   string   `json:"name"`
 	Score  int      `json:"score"`
-	Member []string `json:"member"`
+	Member []string   `json:"member"`
 }
 
+//server information about the client
 type Client struct {
 	Out  chan Outbound
 	Role Role
@@ -196,7 +198,7 @@ type Client struct {
 type Cat struct {
 	Secret    bool        `yaml:"secret"`
 	Name      string      `yaml:"name"`
-	Questions []*Question `yaml:"questions"`
+	Question []*Question `yaml:"questions"`
 }
 
 type Question struct {
@@ -242,35 +244,53 @@ func frontend(w http.ResponseWriter, r *http.Request) {
 	}
 
 	fe := http.FileServer(http.FS(assets.Frontend))
-	_, err = assets.Frontend.Open(role)
-	switch {
-	case os.IsNotExist(err):
-		r.URL.Path = "/"
-		fe.ServeHTTP(w, r)
-	case err == nil:
+	_, err = assets.Frontend.Open("index.html")
+	switch err {
+	case nil:
 		fe.ServeHTTP(w, r)
 	default:
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 	}
 }
+func (d *Data) newAnswered() [][]bool {
+	a := make([][]bool, len(d.Cat))
+	for i := range a {
+		a[i] = make([]bool, len(d.Cat[i].Question))
+	}
 
-func newGame() *Game {
+	return a
+}
+
+//initializes game struct, seperate func for easy resets
+func (d *Data) newGame() *Game {
 	return &Game{
 		Team:      make(map[string]*Team),
 		LockedOut: make(map[string]struct{}),
-		Players:   make(map[string]string),
-		BuzzCount: make(map[string]*BuzzCount),
+		Player:   make(map[string]*User),
 		State:     Starting,
+		Answered: d.newAnswered(),
 	}
 }
 
 // initializes the data struct
 func newData() *Data {
-	return &Data{
+	d := &Data{
 		Client: make(map[string]*Client),
 		In:     make(chan Inbound, 64),
-		Game:   newGame(),
 	}
+	
+	f, err := os.ReadFile("configs/questions.yaml")
+	if err != nil {
+		panic(err)
+	}
+	err = yaml.Unmarshal(f, d)
+	if err != nil {
+		panic(err)
+	}
+	
+	d.Game = d.newGame()
+
+	return d
 }
 
 func (d *Data) render(id string, o Outbound, ev *Event) {
@@ -324,7 +344,7 @@ func (d *Data) wsHandle(w http.ResponseWriter, r *http.Request) {
 		a.Role = Admin
 	case "display":
 		a.Role = Display
-	case "":
+	case "Player":
 		a.Role = Player
 	default:
 		fmt.Println("malformed role")
@@ -391,8 +411,56 @@ func (d *Data) wsHandle(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Data) gameSnap() *Game {
+	g := &Game{
+		State: d.Game.State,
+		Secret: d.Game.Secret,
+	}
 
-	return &Game{}
+	if d.Game.Answered != nil {
+		g.Answered = make([][]bool, len(d.Game.Answered))
+		for i := range(d.Game.Answered) {
+			g.Answered[i] = make([]bool, len(d.Game.Answered[i]))
+			copy(d.Game.Answered[i], g.Answered[i])
+		}
+	}
+
+	if d.Game.Team != nil {
+		g.Team = make(map[string]*Team)
+		for k, v := range d.Game.Team {
+			g.Team[k] = &Team{
+				Name: v.Name,
+				Score: v.Score,
+			}
+			
+			if v.Member != nil {
+				g.Team[k].Member = make([]string, len(v.Member))
+				copy(v.Member, g.Team[k].Member)
+			}
+		}
+
+		if d.Game.LockedOut != nil {
+			g.LockedOut = make(map[string]struct{})
+			for k, v := range d.Game.LockedOut {
+				g.LockedOut[k] = v
+			}
+		}
+	}
+
+	if d.Game.Player != nil {
+		g.Player = make(map[string]*User)
+		for k, v := range d.Game.Player {
+			g.Player[k] = &User{
+				Name: v.Name,
+				Team: v.Team,
+				BuzzCount: &BuzzCount{
+					Allowed: v.BuzzCount.Allowed,
+					Unallowed: v.BuzzCount.Unallowed,
+				},
+			}
+		}
+	}
+
+	return g
 }
 
 func (d *Data) step(ev Event) (Event, bool) {
@@ -400,66 +468,83 @@ func (d *Data) step(ev Event) (Event, bool) {
 
 	if !slices.Contains(AllowedStates[ev.Kind].From, g.State) || len(AllowedStates[ev.Kind].From) == 0 {
 		if ev.Kind == EvBuzz {
-			g.BuzzCount[ev.Id].Unallowed += 1
+			g.Player[ev.PlayerId].BuzzCount.Unallowed += 1
 		}
 		return ev, false
 	}
 	switch ev.Kind {
 	case EvBuzz:
-		_, ok := g.LockedOut[ev.Team]
+		_, ok := g.LockedOut[ev.TeamId]
 		if ok {
-			g.BuzzCount[ev.Id].Unallowed += 1
+			g.Player[ev.PlayerId].BuzzCount.Unallowed += 1
 			return ev, false
 		}
-		g.BuzzCount[ev.Id].Allowed += 1
-		g.LockedOut[ev.Team] = struct{}{}
+		g.Player[ev.PlayerId].BuzzCount.Allowed += 1
+
+		g.LockedOut[ev.TeamId] = struct{}{}
 	case EvCorrect:
 		g.Answered[ev.Col][ev.Row] = true
-		g.Team[ev.Team].Score += ev.Amount
+		g.Team[ev.TeamId].Score += ev.Amount
+
 	case EvGridReturn:
 		g.LockedOut = make(map[string]struct{})
+
 	case EvHideSecret:
 		g.Secret = false
 	case EvIncorrect:
 		if d.Config.Deduction {
-			g.Team[ev.Team].Score -= ev.Amount
+			g.Team[ev.TeamId].Score -= ev.Amount
 		}
 	case EvNameChange:
-		g.Players[ev.Id] = ev.PlayerName
+		_, ok := g.Player[ev.PlayerId]
+		if ok {
+			g.Player[ev.PlayerId].Name = ev.PlayerName 
+		} else {
+			g.Player[ev.PlayerId] = &User{Name: ev.PlayerName, BuzzCount: &BuzzCount{}}
+		}
+
 	case EvNextCat:
 
 	case EvPass:
-		g.LockedOut[ev.Team] = struct{}{}
+		g.LockedOut[ev.TeamId] = struct{}{}
+
 	case EvReset:
-		d.Game = newGame()
+		d.Game = d.newGame()
 		g = d.Game
+
 	case EvShowSecret:
 		g.Secret = true
+
 	case EvTeamAssign:
-		g.Team[ev.TeamId].Member = append(g.Team[ev.TeamId].Member, ev.PlayerID)
+		g.Team[ev.TeamId].Member = append(g.Team[ev.TeamId].Member, ev.PlayerId)
+
 	case EvTeamChange:
 		g.Team[ev.TeamId].Name = ev.TeamName
+
 	case EvTeamCreate:
 		id := uuid.NewString()
-		g.Team[id] = &Team{Name: ev.TeamName}
+		g.Team[id] = &Team{}
+
 	case EvUnanswered:
 		g.Answered[ev.Col][ev.Row] = true
+
 	case EvUndo:
 		d.Game = d.Log[len(d.Log)-2].Game
 		g = d.Game
+
 	}
 
 	g.State = AllowedStates[ev.Kind].To
-	g.Seq++
-	ev.Seq = g.Seq
+	d.Seq++
+	ev.Seq = d.Seq
 	ev.Game = d.gameSnap()
 	d.Log = append(d.Log, ev)
 	return ev, true
 }
 
-// backend routes event requests, most get passed to step but a few need custon behavior
+// backend routes event requests, most jusr get passed to step and send, but a few need custon behavior
 func (d *Data) backend() {
-	d.Log = append(d.Log, Event{Kind: EvInit, Seq: d.Game.Seq})
+	d.Log = append(d.Log, Event{Kind: EvInit, Seq: d.Seq})
 	for i := range d.In {
 		o := Outbound{}
 
@@ -476,7 +561,7 @@ func (d *Data) backend() {
 				d.Client[i.Id] = &Client{Role: i.Role, Out: i.Out}
 			}
 		case EvStateRequest:
-			ev.Seq = d.Game.Seq
+			ev.Seq = d.Seq
 			o.Board = d.Cat
 			ev.Game = d.Game
 			d.render(i.Id, o, &ev)
@@ -488,6 +573,7 @@ func (d *Data) backend() {
 						d.render(i, o, &ev)
 					}
 				}
+				d.render(i.Id, o, &ev)
 			}
 		case EvTeamCreate:
 			ev, ok := d.step(ev)
